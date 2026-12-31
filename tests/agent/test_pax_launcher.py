@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import cast, override
 
 import pytest
+from pydantic_ai_pax.config import PluginSettings
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
 from ds4py import ThinkMode, agent_cli, cli, pax_launcher
@@ -603,4 +604,67 @@ def test_pax_rejects_a_local_extension_class_before_launch(
     error = capsys.readouterr().err
     assert "top-level importable" in error
     assert "no-argument constructor" in error
+    assert not (tmp_path / "argv.json").exists()
+
+
+def test_pax_launcher_registers_active_localpowers_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    settings = {
+        "active": True,
+        "plan_path": "docs/superpowers/plans/2026-12-31-add-complaint.md",
+        "ledger_path": ".superpowers/sdd/2026-12-31-add-complaint/progress.md",
+        "approved_revision": "3e46c1a736e7ea93bcd42771de01b4b927ad9622f3ddd051a8aa396d995285aa",
+    }
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "true")
+    monkeypatch.setenv("M05_LOCALPOWERS_PLAN_PATH", str(settings["plan_path"]))
+    monkeypatch.setenv("M05_LOCALPOWERS_LEDGER_PATH", str(settings["ledger_path"]))
+    monkeypatch.setenv("M05_LOCALPOWERS_APPROVED_REVISION", str(settings["approved_revision"]))
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "localpowers"]
+    assert plugin.factory == "localpowers_pax:LocalpowersPlugin"
+    assert plugin.enabled is True
+    assert plugin.settings == settings
+
+
+def test_pax_launcher_leaves_localpowers_absent_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.delenv("M05_LOCALPOWERS_ACTIVE", raising=False)
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    assert [plugin.id for plugin in store.plugins()] == ["ds4"]
+
+
+def test_pax_launcher_removes_inactive_localpowers_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    store.save_plugin(
+        PluginSettings(
+            id="localpowers",
+            factory="localpowers_pax:LocalpowersPlugin",
+            settings={"active": False},
+        )
+    )
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "false")
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    assert [plugin.id for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins()] == ["ds4"]
+
+
+def test_pax_launcher_rejects_active_localpowers_without_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "true")
+    monkeypatch.delenv("M05_LOCALPOWERS_PLAN_PATH", raising=False)
+    monkeypatch.delenv("M05_LOCALPOWERS_LEDGER_PATH", raising=False)
+
+    assert cli.main(["--ui", "pax"]) == 1
+
+    assert "M05_LOCALPOWERS_PLAN_PATH" in capsys.readouterr().err
     assert not (tmp_path / "argv.json").exists()

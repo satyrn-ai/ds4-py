@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from types import FrameType
 
+    from pydantic import JsonValue
+
     from ds4py.agent_composition import AgentExtension
 
     SignalHandler = Callable[[int, FrameType | None], object] | int | None
@@ -124,6 +126,40 @@ def _extension_factory(extension: AgentExtension) -> str:
     return f"{module_name}:{qualname}"
 
 
+def _env_flag(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    normalized = raw.strip().casefold()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise Ds4pyError(f"{name} must be true or false")
+
+
+def _localpowers_plugin() -> PluginSettings:
+    plan_path = os.environ.get("M05_LOCALPOWERS_PLAN_PATH")
+    if plan_path is None or plan_path == "":
+        raise Ds4pyError("M05_LOCALPOWERS_PLAN_PATH is required when M05_LOCALPOWERS_ACTIVE is true")
+    ledger_path = os.environ.get("M05_LOCALPOWERS_LEDGER_PATH")
+    if ledger_path is None or ledger_path == "":
+        raise Ds4pyError("M05_LOCALPOWERS_LEDGER_PATH is required when M05_LOCALPOWERS_ACTIVE is true")
+    plugin_settings: dict[str, JsonValue] = {
+        "active": True,
+        "plan_path": plan_path,
+        "ledger_path": ledger_path,
+    }
+    revision = os.environ.get("M05_LOCALPOWERS_APPROVED_REVISION")
+    if revision is not None and revision != "":
+        plugin_settings["approved_revision"] = revision
+    return PluginSettings(
+        id="localpowers",
+        factory="localpowers_pax:LocalpowersPlugin",
+        settings=plugin_settings,
+    )
+
+
 def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> SettingsStore:
     store = SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db")
     store.save_plugin(
@@ -133,6 +169,11 @@ def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> 
             settings=settings.model_dump(mode="json"),
         )
     )
+    localpowers_active = _env_flag("M05_LOCALPOWERS_ACTIVE")
+    if localpowers_active is True:
+        store.save_plugin(_localpowers_plugin())
+    elif localpowers_active is False:
+        store.delete_plugin("localpowers")
     # A second naming agent cannot share the one native session. Code mode would
     # replace ds4's native tools with Pax's run_code wrapper.
     store.set("sessions.naming", value=False)
