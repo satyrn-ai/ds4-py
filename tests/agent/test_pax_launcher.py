@@ -693,6 +693,32 @@ def test_pax_launcher_registers_active_localpowers_plugin(monkeypatch: pytest.Mo
     assert plugin.settings == settings
 
 
+def test_pax_launcher_registers_gated_active_localpowers_plugin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    settings = {
+        "active": True,
+        "evidence_gate": True,
+        "plan_path": "docs/superpowers/plans/2026-12-31-add-complaint.md",
+        "ledger_path": ".superpowers/sdd/2026-12-31-add-complaint/progress.md",
+        "approved_revision": "0711a8e16a7922df7f8b8d05835beee1e2e3f818d101ea08b358c279513e0933",
+    }
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "true")
+    monkeypatch.setenv("M05_LOCALPOWERS_EVIDENCE_GATE", "true")
+    monkeypatch.setenv("M05_LOCALPOWERS_PLAN_PATH", str(settings["plan_path"]))
+    monkeypatch.setenv("M05_LOCALPOWERS_LEDGER_PATH", str(settings["ledger_path"]))
+    monkeypatch.setenv("M05_LOCALPOWERS_APPROVED_REVISION", str(settings["approved_revision"]))
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "localpowers"]
+    assert plugin.factory == "localpowers_pax:LocalpowersPlugin"
+    assert plugin.enabled is True
+    assert plugin.settings == settings
+
+
 def test_pax_launcher_leaves_localpowers_absent_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _prepare_launch(monkeypatch, tmp_path)
     monkeypatch.delenv("M05_LOCALPOWERS_ACTIVE", raising=False)

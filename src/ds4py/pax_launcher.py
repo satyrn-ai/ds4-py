@@ -153,6 +153,8 @@ def _localpowers_plugin() -> PluginSettings:
     revision = os.environ.get("M05_LOCALPOWERS_APPROVED_REVISION")
     if revision is not None and revision != "":
         plugin_settings["approved_revision"] = revision
+    if _env_flag("M05_LOCALPOWERS_EVIDENCE_GATE") is True:
+        plugin_settings["evidence_gate"] = True
     return PluginSettings(
         id="localpowers",
         factory="localpowers_pax:LocalpowersPlugin",
