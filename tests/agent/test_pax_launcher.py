@@ -103,6 +103,26 @@ def test_pax_cli_arguments_can_disable_loop_detector(
     ]
 
 
+def test_pax_cli_arguments_load_active_localpowers_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DS4_PAX_DETECT_LOOPS", "0")
+    monkeypatch.delenv("M05_LOCALPOWERS_ACTIVE", raising=False)
+    assert "localpowers" not in pax_launcher._pax_cli_arguments(prompt=None)
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "false")
+    assert "localpowers" not in pax_launcher._pax_cli_arguments(prompt=None)
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "true")
+    assert pax_launcher._pax_cli_arguments(prompt=None) == [
+        "--minimal",
+        "-x",
+        "ds4",
+        "-x",
+        "localpowers",
+        "-m",
+        "ds4:current",
+    ]
+
+
 def test_pax_launcher_registers_text_aware_loop_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _prepare_launch(monkeypatch, tmp_path)
     monkeypatch.setenv("DS4_PAX_DETECT_LOOPS", "1")
@@ -653,6 +673,19 @@ def test_pax_launcher_registers_active_localpowers_plugin(monkeypatch: pytest.Mo
 
     assert cli.main(["--ui", "pax"]) == 0
 
+    assert json.loads((tmp_path / "argv.json").read_text()) == [
+        "-m",
+        "ds4py.pax_entrypoint",
+        "--minimal",
+        "-x",
+        "ds4",
+        "-x",
+        "detect_loops",
+        "-x",
+        "localpowers",
+        "-m",
+        "ds4:current",
+    ]
     store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
     [plugin] = [plugin for plugin in store.plugins() if plugin.id == "localpowers"]
     assert plugin.factory == "localpowers_pax:LocalpowersPlugin"

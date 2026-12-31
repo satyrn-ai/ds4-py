@@ -219,6 +219,8 @@ def _pax_cli_arguments(*, prompt: str | None, session_id: str | None = None, res
     arguments = ["--minimal", "-x", "ds4"]
     if _detect_loops_enabled():
         arguments.extend(("-x", "detect_loops"))
+    if _env_flag("M05_LOCALPOWERS_ACTIVE") is True:
+        arguments.extend(("-x", "localpowers"))
     arguments.extend(("-m", "ds4:current"))
     if prompt is not None:
         # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
