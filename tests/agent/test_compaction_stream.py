@@ -26,7 +26,7 @@ from ds4py.engine.events import SummaryToken, Synced
 from ds4py.engine.lifecycle import SessionEvent
 from ds4py.engine.stream import RoundStream
 from ds4py.engine.transcript import Segment, TranscriptReplacement
-from ds4py.errors import EngineError
+from ds4py.errors import ContextExhausted, EngineError
 from ds4py.message_metadata import DS4_REQUEST_SYNC_COUNT
 from ds4py.model import DS4Model
 
@@ -189,6 +189,71 @@ def test_reserve_compaction_continues_same_response(
             # Normal EOS is transcript-only until the next sync; early cleanup
             # rewinds both representations to the published sampled boundary.
             assert native_tokens == (session.transcript.tokens if early_close else session.transcript.tokens[:-1])
+
+    asyncio.run(scenario())
+
+
+def test_reserve_compaction_that_frees_nothing_does_not_commit_or_resume() -> None:
+    # Screen 6 T1: after one reserve compaction shrinks history, the open
+    # assistant grows until the context fills again. Re-summarizing the only
+    # remaining summary request re-renders the same length, so a commit frees
+    # no room. The reserve must stop with no commit and no immediate re-pause.
+    marker = tuple(tokenize_rendered("Internal ds4-agent context compaction request."))
+
+    def script(prompt: Sequence[int], generated: Sequence[int]) -> int:
+        if any(tuple(prompt[i : i + len(marker)]) == marker for i in range(len(prompt))):
+            summary = b"durable state"
+            return summary[len(generated)] + 1 if len(generated) < len(summary) else FAKE_EOS
+        return 98
+
+    async def scenario() -> None:
+        native = FakeNative(script=script, info=replace(FakeNative()._info, family="qwen", is_qwen4=True))
+        with ds4py.open("f.gguf", ctx=4096, think=ThinkMode.NONE, native=native) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=engine.sampling_defaults)
+            model.context_owner = LLMCompaction(binder)
+            messages: list[ModelMessage] = [ModelRequest([UserPromptPart("old " * 100)])]
+            notifications: list[SessionEvent] = []
+            session.on_event(
+                notifications.append,
+                kinds={"before_compact", "compacted", "compaction_finished", "ReserveReached", "SummaryToken"},
+            )
+
+            async def consume() -> None:
+                async with model.request_stream(messages, None, ModelRequestParameters()) as stream:
+                    async for _ in stream:
+                        pass
+                    stream.get()
+
+            with pytest.raises(ContextExhausted, match=r"1 token\(s\) needed and no room was made"):
+                await consume()
+
+            reserve = [event for event in notifications if event.kind == "ReserveReached"]
+            before = [event for event in notifications if event.kind == "before_compact"]
+            compacted = [event for event in notifications if event.kind == "compacted"]
+            finished = [event for event in notifications if event.kind == "compaction_finished"]
+            summaries = [event for event in notifications if event.kind == "SummaryToken"]
+            assert len(reserve) == 2
+            assert len(before) == 2
+            assert len(compacted) == 1
+            first = compacted[0].payload
+            assert first["reason"] == "reserve"
+            first_old = first["old_tokens"]
+            first_new = first["new_tokens"]
+            assert isinstance(first_old, int) and isinstance(first_new, int)
+            assert first_new < first_old
+            assert first["generated_tokens"] == 13
+            second_old = before[1].payload["old_tokens"]
+            assert isinstance(second_old, int)
+            assert second_old > first_new
+            assert len(session.transcript) == second_old
+            assert [event.payload["outcome"] for event in finished] == ["compacted", "noop"]
+            assert len(summaries) == 26
+            assert not any(
+                event.kind == "compacted" and event.payload["old_tokens"] == event.payload["new_tokens"]
+                for event in notifications
+            )
 
     asyncio.run(scenario())
 

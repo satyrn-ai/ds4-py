@@ -144,10 +144,16 @@ class LLMCompaction(ContextStrategy):
             )
             rendered = self.binder.render_request(request, prefix=prefix)
             replacement = TranscriptReplacement.concat(rendered, tail.retained)
+            generated = len(summary.tokens)
+            if reason in ("reserve", "tool_result") and len(replacement.tokens) >= old:
+                # A summary of an already-summarized only history can re-render
+                # to the same length. Installing it cannot make reserve room and
+                # would hide the no-progress resume behind a success event.
+                outcome = "noop"
+                return CompactionResult("", 0, len(messages), generated)
             await commit_compaction(
                 self.binder, messages, [request, *tail.messages], replacement, operations=operations
             )
-            generated = len(summary.tokens)
             session.emit(
                 "compacted",
                 reason=reason,

@@ -76,7 +76,8 @@ class ReserveSettlement:
     async def recover(self, event: ReserveReached) -> None:
         """Resume only when the recovered request fits the configured context."""
         try:
-            messages, strict = await self._recover(event)
+            before = (self._session.ctx(), self._session.ctx_used)
+            messages, strict, made_room = await self._recover(event)
             if self._reconciled():
                 return
             # Strict owners installed the exact open continuation. Reprojecting it as
@@ -90,9 +91,11 @@ class ReserveSettlement:
         # Recovery that returns to the same capacity and projection will pause the
         # resumed decode again, so fail instead of compacting in a loop. Compaction
         # cannot shrink a single recent oversized message, which is exactly the
-        # state that used to repeat until the caller gave up.
-        stalled = state == self._recovery_state
-        if not fits or stalled:
+        # state that used to repeat until the caller gave up. Compare against the
+        # state before this recovery as well as the last one: a decode that grew
+        # between recoveries must not turn a new zero-progress attempt into a pass.
+        stalled = state in (before, self._recovery_state)
+        if not made_room or not fits or stalled:
             self.settle(event)
             raise ContextExhausted(self._exhausted_message(event.needed))
         self._recovery_state = state
@@ -103,7 +106,7 @@ class ReserveSettlement:
         if not self._reconciled():
             event.fail()
 
-    async def _recover(self, event: ReserveReached) -> tuple[list[ModelMessage], bool]:
+    async def _recover(self, event: ReserveReached) -> tuple[list[ModelMessage], bool, bool]:
         """Run the selected owner and account for its work in one unit."""
         owner = self._owner
         if owner is None:
@@ -127,7 +130,7 @@ class ReserveSettlement:
                     raise
                 if self._observe_moved_tail():
                     attempt.report_legacy(room.generated_tokens)
-                return messages, strict
+                return messages, strict, room.made_room
         finally:
             unsubscribe()
 
