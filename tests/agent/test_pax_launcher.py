@@ -103,6 +103,37 @@ def test_pax_cli_arguments_can_disable_loop_detector(
     ]
 
 
+def test_pax_launcher_registers_text_aware_loop_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("DS4_PAX_DETECT_LOOPS", "1")
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    plugin = next(plugin for plugin in store.plugins() if plugin.id == "detect_loops")
+    assert plugin.factory == "ds4py.pax_loop_guard:DS4LoopGuardPlugin"
+    assert plugin.enabled is True
+    assert plugin.settings == {}
+
+
+def test_pax_launcher_removes_loop_guard_when_disabled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    store.save_plugin(
+        PluginSettings(
+            id="detect_loops",
+            factory="ds4py.pax_loop_guard:DS4LoopGuardPlugin",
+            settings={},
+        )
+    )
+    monkeypatch.setenv("DS4_PAX_DETECT_LOOPS", "0")
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    assert [plugin.id for plugin in store.plugins()] == ["ds4"]
+
+
 def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -636,7 +667,7 @@ def test_pax_launcher_leaves_localpowers_absent_by_default(monkeypatch: pytest.M
     assert cli.main(["--ui", "pax"]) == 0
 
     store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
-    assert [plugin.id for plugin in store.plugins()] == ["ds4"]
+    assert [plugin.id for plugin in store.plugins()] == ["detect_loops", "ds4"]
 
 
 def test_pax_launcher_removes_inactive_localpowers_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -653,7 +684,10 @@ def test_pax_launcher_removes_inactive_localpowers_plugin(monkeypatch: pytest.Mo
 
     assert cli.main(["--ui", "pax"]) == 0
 
-    assert [plugin.id for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins()] == ["ds4"]
+    assert [plugin.id for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins()] == [
+        "detect_loops",
+        "ds4",
+    ]
 
 
 def test_pax_launcher_rejects_active_localpowers_without_paths(

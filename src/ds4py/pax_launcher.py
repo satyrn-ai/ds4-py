@@ -169,6 +169,16 @@ def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> 
             settings=settings.model_dump(mode="json"),
         )
     )
+    if _detect_loops_enabled():
+        store.save_plugin(
+            PluginSettings(
+                id="detect_loops",
+                factory="ds4py.pax_loop_guard:DS4LoopGuardPlugin",
+                settings={},
+            )
+        )
+    else:
+        store.delete_plugin("detect_loops")
     localpowers_active = _env_flag("M05_LOCALPOWERS_ACTIVE")
     if localpowers_active is True:
         store.save_plugin(_localpowers_plugin())
