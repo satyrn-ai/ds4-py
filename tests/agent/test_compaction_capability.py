@@ -5,13 +5,15 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 from pydantic_ai import Agent, UsageLimits
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     InstructionCapabilityPart,
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
     OperatorSource,
@@ -34,7 +36,7 @@ from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
-from ds4py.capabilities.context import ContextRequest, RoomResult
+from ds4py.capabilities.context import TOOL_RESULT_DOES_NOT_FIT, ContextRequest, RoomResult
 from ds4py.capabilities.system_notes import DS4SystemNotes
 from ds4py.context_paging.history import ModelTurnHistoryItem, project_history
 from ds4py.engine.lifecycle import SessionEvent
@@ -64,6 +66,92 @@ def history() -> list[ModelMessage]:
 @dataclass(kw_only=True)
 class _WrapUpPart(InstructionCapabilityPart, namespace="test_compaction", name="wrap_up"):
     pass
+
+
+class _DeferredSkill(AbstractCapability[Any]):
+    def __init__(self, capability_id: str, size: int) -> None:
+        self.id = capability_id
+        self.defer_loading = True
+        self._text = (capability_id + " instruction line. ") * max(
+            1, size // len(capability_id + " instruction line. ")
+        )
+
+    @override
+    def get_instructions(self) -> str:
+        return self._text
+
+
+def _deferred_skill_script(actions: list[str]) -> Any:
+    marker = tuple(tokenize_rendered("Internal ds4-agent context compaction request."))
+    rounds = [tuple(tokenize_rendered(action)) for action in actions]
+    state = {"round": 0}
+
+    def script(prompt: Any, generated: Any) -> int:
+        if any(tuple(prompt[index : index + len(marker)]) == marker for index in range(len(prompt))):
+            summary = b"durable state"
+            return summary[len(generated)] + 1 if len(generated) < len(summary) else FAKE_EOS
+        tokens = rounds[min(state["round"], len(rounds) - 1)]
+        if len(generated) < len(tokens):
+            return tokens[len(generated)]
+        state["round"] += 1
+        return FAKE_EOS
+
+    return script
+
+
+async def _run_deferred_skill_agent(filler: int, result_size: int) -> tuple[Any, MessageBinder, list[SessionEvent]]:
+    capabilities = [_DeferredSkill("cap0", 800), _DeferredSkill("cap1", 5000), _DeferredSkill("cap2", 2400)]
+    raw_load = [
+        f"<tool_call>\n<function=load_capability>\n<parameter=id>\ncap{index}\n</parameter>\n</function>\n</tool_call>"
+        for index in range(3)
+    ]
+    raw_ping = "<tool_call>\n<function=ping_big>\n</function>\n</tool_call>"
+    actions = [raw_load[0], raw_load[1], raw_ping, raw_load[2], "done"]
+    info = replace(FakeNative()._info, family="qwen", is_qwen4=True)
+    native = FakeNative(info=info, script=_deferred_skill_script(actions))
+    with ds4py.open("f.gguf", ctx=20480, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+        owner = LLMCompaction(binder)
+        model.context_owner = owner
+        events: list[SessionEvent] = []
+        session.on_event(events.append, kinds={"before_compact", "compacted", "compaction_finished"})
+        agent: Agent[Any, str] = Agent(model, capabilities=[owner, *capabilities])
+
+        @agent.tool_plain
+        def ping_big() -> str:
+            return "y" * result_size
+
+        result = await agent.run("x" * filler)
+        return result, binder, events
+
+
+def test_pending_loaded_instruction_is_counted_once_after_compaction() -> None:
+    result, binder, events = asyncio.run(_run_deferred_skill_agent(filler=5000, result_size=6000))
+
+    assert result.output == "done"
+    assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
+    assert binder.records()
+
+
+def test_unfit_pending_load_capability_rejects_with_a_failed_tool_return() -> None:
+    result, _, events = asyncio.run(_run_deferred_skill_agent(filler=500, result_size=11500))
+
+    assert result.output == "done"
+    returns = [
+        part
+        for message in result.all_messages()
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart) and part.tool_name == "load_capability"
+    ]
+    rejected = returns[-1]
+    assert type(rejected) is ToolReturnPart
+    assert rejected.content == TOOL_RESULT_DOES_NOT_FIT
+    assert rejected.outcome == "failed"
+    assert events[-1].payload == {"reason": "tool_result", "outcome": "noop"}
+    ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(result.all_messages()))
 
 
 def test_compaction_handles_instruction_capability_parts(

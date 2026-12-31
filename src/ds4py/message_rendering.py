@@ -170,6 +170,18 @@ class MessageRenderer:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
+    @staticmethod
+    def _instruction_part_text(part: object) -> str | None:
+        if isinstance(part, InstructionDeltaPart):
+            # Loaded capabilities reach the model through history as rendered
+            # system statements, not through the instruction prefix.
+            return part.render(inline_system=True)
+        if isinstance(part, (SystemPromptPart, InstructionPart)):
+            return part.content
+        if isinstance(part, InstructionCapabilityPart):
+            return stable_text(part.model_content())
+        return None
+
     def request_segments(
         self,
         builder: PromptBuilder,
@@ -196,20 +208,24 @@ class MessageRenderer:
         index = 0
         while index < len(parts):
             part = parts[index]
-            if isinstance(part, (InstructionBaselinePart, InstructionDeltaPart)):
-                # Framework bookkeeping: the request's ``instructions`` carry the
-                # prefix these parts describe, and no model is sent them.
+            if isinstance(
+                part,
+                (
+                    InstructionBaselinePart,
+                    InstructionDeltaPart,
+                    SystemPromptPart,
+                    InstructionPart,
+                    InstructionCapabilityPart,
+                ),
+            ):
+                text = self._instruction_part_text(part)
+                if text is not None:
+                    append("system", text)
                 index += 1
             elif isinstance(part, CompactionPart):
                 body, note = compaction_summary_parts(part)
                 append("user", body)
                 append("system", note)
-                index += 1
-            elif isinstance(part, (SystemPromptPart, InstructionPart)):
-                append("system", part.content)
-                index += 1
-            elif isinstance(part, InstructionCapabilityPart):
-                append("system", stable_text(part.model_content()))
                 index += 1
             elif isinstance(part, UserPromptPart):
                 append("user", user_prompt_text(part))

@@ -70,7 +70,11 @@ def request_instructions(
             parts = _instruction_parts_of(messages, params)
     if not bool(parts):
         return None
-    return "\n\n".join(part.content for part in parts) or None
+    # Loaded capabilities reach the model through history, never the instruction
+    # prefix. Counting them here as well double-counts their blocks once a
+    # compaction keeps them in the message list.
+    prefix = [part for part in parts if params.instruction_visibility_of(part) != "via_history"]
+    return "\n\n".join(part.content for part in prefix) or None
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from ds4py.message_metadata import DS4_LEGACY_RETRY
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from pydantic_ai.messages import ModelMessage, ModelRequestPart
+    from pydantic_ai.messages import InstructionPart, ModelMessage, ModelRequest, ModelRequestPart
 
 
 class LegacyRetryPromptPart(Protocol):
@@ -41,6 +41,17 @@ def is_framework_added_part(part: object) -> bool:
     from pydantic_ai.models import _FrameworkAdded  # noqa: PLC0415
 
     return isinstance(part, _FrameworkAdded)
+
+
+def record_loaded_instruction_history(
+    messages: list[ModelMessage],
+    loaded_parts: Sequence[InstructionPart],
+    targets: Sequence[ModelRequest],
+) -> None:
+    """Record the history-delivered instruction changes for the next model request."""
+    from pydantic_ai._instructions import update_loaded_instruction_history  # noqa: PLC0415
+
+    update_loaded_instruction_history(messages, loaded_parts, targets, history=messages)
 
 
 def retry_feedback_wire_parts(part: RetryFeedbackPart) -> tuple[str, str]:

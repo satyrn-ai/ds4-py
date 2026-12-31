@@ -266,6 +266,18 @@ def test_normal_request_uses_newest_structured_instructions(override: str, expec
     assert request_instructions(messages, ModelRequestParameters(), prefer_history=True) == "old rules"
 
 
+def test_request_instructions_excludes_history_delivered_capability_parts() -> None:
+    loaded_id = InstructionId(CapabilityInstructionSource("loaded-skill"))
+    loaded = InstructionPart("loaded skill text", id=loaded_id)
+    params = ModelRequestParameters(
+        instruction_parts=[InstructionPart("prefix rules"), loaded],
+        instruction_visibility={str(loaded_id): "via_history"},
+    )
+    messages = [user("current")]
+
+    assert request_instructions(messages, params) == "prefix rules"
+
+
 def test_system_and_instruction_parts_are_separate_system_segments() -> None:
     with fake_engine() as engine:
         session = engine.session()
