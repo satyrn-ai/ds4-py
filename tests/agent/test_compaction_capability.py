@@ -154,6 +154,70 @@ def test_unfit_pending_load_capability_rejects_with_a_failed_tool_return() -> No
     ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(result.all_messages()))
 
 
+def test_reloaded_loaded_instructions_do_not_duplicate_after_compaction() -> None:
+    def raw_tool_call(name: str, parameter: tuple[str, str] | None = None) -> str:
+        params = "" if parameter is None else f"<parameter={parameter[0]}>\n{parameter[1]}\n</parameter>\n"
+        return f"<tool_call>\n<function={name}>\n{params}</function>\n</tool_call>"
+
+    capabilities = [_DeferredSkill("using-superpowers", 800), _DeferredSkill("executing-plans", 5000)]
+    actions = [
+        raw_tool_call("load_capability", ("id", "using-superpowers")),
+        raw_tool_call("handoff_status"),
+        raw_tool_call("load_capability", ("id", "executing-plans")),
+        raw_tool_call("read_file", ("path", "plan.md")),
+        raw_tool_call("shell", ("command", "task-start")),
+        raw_tool_call("read_file", ("path", "brief.md")),
+        raw_tool_call("read_file", ("path", "models.py")),
+        raw_tool_call("read_file", ("path", "tests.md")),
+        raw_tool_call("load_capability", ("id", "using-superpowers")),
+        raw_tool_call("load_capability", ("id", "executing-plans")),
+        raw_tool_call("bash", ("command", "echo hi")),
+        "done",
+    ]
+    info = replace(FakeNative()._info, family="qwen", is_qwen4=True)
+    native = FakeNative(info=info, script=_deferred_skill_script(actions))
+
+    async def scenario() -> None:
+        with ds4py.open("f.gguf", ctx=20480, think=ThinkMode.NONE, native=native) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+            owner = LLMCompaction(binder)
+            model.context_owner = owner
+            events: list[SessionEvent] = []
+            session.on_event(events.append, kinds={"before_compact", "compacted", "compaction_finished"})
+            agent: Agent[Any, str] = Agent(
+                model,
+                capabilities=[owner, *capabilities],
+                instructions="s" * 4000,
+            )
+
+            @agent.tool_plain
+            def handoff_status() -> str:
+                return "resolved"
+
+            @agent.tool_plain
+            def shell(command: str) -> str:
+                del command
+                return "base: abc"
+
+            @agent.tool_plain
+            def read_file(path: str) -> str:
+                return {
+                    "plan.md": "p" * 3000,
+                    "brief.md": "b" * 3000,
+                    "models.py": "m" * 400,
+                    "tests.md": "t" * 1600,
+                }[path]
+
+            result = await agent.run("x" * 1000)
+
+        assert result.output == "done"
+        assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
+
+    asyncio.run(scenario())
+
+
 def test_compaction_handles_instruction_capability_parts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

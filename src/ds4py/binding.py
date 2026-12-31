@@ -263,6 +263,10 @@ def _coalesce_bound_request_merges(
                 for key, (bound, bound_projection) in missing.items():
                     if len(flattened_projection) == len(bound_projection) and flattened_projection == bound_projection:
                         replacement = deepcopy(bound)
+                        # Keep the canonical parts. The bound copy came through the
+                        # harness's prepared-message pass, which renders typed parts
+                        # such as InstructionDeltaPart into equivalent plain parts.
+                        replacement.parts = deepcopy(flattened)
                         metadata = dict(replacement.metadata or {})
                         metadata[DS4_KEY] = key
                         replacement.metadata = metadata

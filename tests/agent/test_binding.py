@@ -500,6 +500,8 @@ def test_prepared_instruction_delta_recovers_canonical_key() -> None:
         adopted = binder.adopt(canonical)
 
         assert len(adopted) == len(canonical)
+        assert isinstance(adopted[-1].parts[1], InstructionDeltaPart)
+        assert adopted[-1].parts == canonical[-1].parts
         assert (adopted[-1].metadata or {}).get("ds4.key") == bound_delta
         assert [record.key for record in binder.records()] == [
             (message.metadata or {}).get("ds4.key") for message in adopted

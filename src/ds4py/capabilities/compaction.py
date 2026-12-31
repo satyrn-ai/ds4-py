@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, override
 from uuid import uuid4
 
-from pydantic_ai.messages import InstructionPart, ModelRequest, SystemPromptPart, UserPromptPart
+from pydantic_ai.messages import InstructionDeltaPart, InstructionPart, ModelRequest, SystemPromptPart, UserPromptPart
 
 from ds4py.async_session import run_session_operation, session_operation_owner
 from ds4py.capabilities.compaction_tail import plan_tail
@@ -124,7 +124,7 @@ class LLMCompaction(ContextStrategy):
                 for message in tail.snapshot[: tail.cut_messages]
                 if isinstance(message, ModelRequest)
                 for part in message.parts
-                if isinstance(part, (SystemPromptPart, InstructionPart))
+                if isinstance(part, (SystemPromptPart, InstructionPart, InstructionDeltaPart))
             ]
             key = uuid4().hex
             request = ModelRequest(
