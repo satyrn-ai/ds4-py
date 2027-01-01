@@ -607,14 +607,64 @@ def test_extension_model_variant_identifies_bonsai2_9b(stub_engine: Any) -> None
     probe._lib = lib
     probe.raw = int(engine.raw)
     probe._thread = threading.get_ident()
+    original_model_id = lib._functions["ds4_engine_model_id"]
+    lib._functions["ds4_engine_model_id"] = lambda _raw: 10
     lib._functions["ds4_engine_model_variant"] = lambda _raw: 10
     try:
         assert probe._read_info().is_bonsai2_9b is True
         lib._functions["ds4_engine_model_variant"] = lambda _raw: 8
-        assert probe._read_info().is_bonsai2_9b is False
+        with pytest.raises(AbiMismatch, match="reports 8"):
+            probe._read_info()
         del lib._functions["ds4_engine_model_variant"]
-        assert probe._read_info().is_bonsai2_9b is False
+        with pytest.raises(AbiMismatch, match="ds4_engine_model_variant is unavailable"):
+            probe._read_info()
     finally:
+        lib._functions["ds4_engine_model_id"] = original_model_id
+        lib._functions.pop("ds4_engine_model_variant", None)
+
+
+def test_model_id_and_variant_must_agree_on_bonsai2_9b(stub_engine: Any) -> None:
+    import threading
+
+    from ds4py._native.api import NativeEngine
+
+    engine, _ = stub_engine
+    lib = engine._lib
+    probe = object.__new__(NativeEngine)
+    probe._lib = lib
+    probe.raw = int(engine.raw)
+    probe._thread = threading.get_ident()
+    original_model_id = lib._functions["ds4_engine_model_id"]
+    lib._functions["ds4_engine_model_variant"] = lambda _raw: 10
+    try:
+        with pytest.raises(AbiMismatch, match="model id is 17"):
+            probe._read_info()
+    finally:
+        lib._functions["ds4_engine_model_id"] = original_model_id
+        lib._functions.pop("ds4_engine_model_variant", None)
+
+
+def test_non_bonsai_families_do_not_require_the_variant_extension(stub_engine: Any) -> None:
+    import threading
+
+    from ds4py._native.api import NativeEngine
+
+    engine, _ = stub_engine
+    lib = engine._lib
+    probe = object.__new__(NativeEngine)
+    probe._lib = lib
+    probe.raw = int(engine.raw)
+    probe._thread = threading.get_ident()
+    original_model_id = lib._functions["ds4_engine_model_id"]
+    lib._functions.pop("ds4_engine_model_variant", None)
+    try:
+        for family_id in (7, 8, 9):
+            lib._functions["ds4_engine_model_id"] = lambda _raw, value=family_id: value
+            info = probe._read_info()
+            assert info.model_id == family_id
+            assert info.is_bonsai2_9b is False
+    finally:
+        lib._functions["ds4_engine_model_id"] = original_model_id
         lib._functions.pop("ds4_engine_model_variant", None)
 
 

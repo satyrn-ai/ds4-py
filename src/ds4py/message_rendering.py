@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai.messages import (
+    CapabilityLoadDeltaPart,
     CompactionPart,
     InstructionBaselinePart,
     InstructionCapabilityPart,
@@ -23,7 +24,12 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt, retry_feedback_wire_parts
+from ds4py._pydantic_ai_compat import (
+    LegacyRetryPromptPart,
+    is_framework_added_part,
+    is_legacy_retry_prompt,
+    retry_feedback_wire_parts,
+)
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
 from ds4py.errors import EngineError, VisionUnsupported
@@ -204,6 +210,25 @@ class MessageRenderer:
         text = self._instruction_part_text(part)
         return None if text is None else ("system", text)
 
+    @staticmethod
+    def _retry_feedback_segment(part: RetryFeedbackPart, *, bonsai: bool) -> tuple[str, str]:
+        wire_kind, wire_text = retry_feedback_wire_parts(part)
+        if bonsai and wire_kind == "system-prompt":
+            return "user", f"<system>{wire_text}</system>"
+        return ("system" if wire_kind == "system-prompt" else "user"), wire_text
+
+    @staticmethod
+    def _tool_result_texts(parts: Sequence[object], index: int) -> tuple[list[str], int]:
+        results: list[str] = []
+        while index < len(parts) and (isinstance(parts[index], ToolReturnPart) or is_legacy_retry_prompt(parts[index])):
+            current = parts[index]
+            if isinstance(current, ToolReturnPart) and current.outcome != "retried":
+                results.append(f"Tool result {len(results) + 1} ({current.tool_name}):\n{stable_text(current.content)}")
+            else:
+                results.append(_retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current)))
+            index += 1
+        return results, index
+
     def request_segments(
         self,
         builder: PromptBuilder,
@@ -231,6 +256,9 @@ class MessageRenderer:
         index = 0
         while index < len(parts):
             part = parts[index]
+            if is_framework_added_part(part) or isinstance(part, CapabilityLoadDeltaPart):
+                index += 1
+                continue
             if isinstance(
                 part,
                 (
@@ -254,27 +282,10 @@ class MessageRenderer:
                 append("user", user_prompt_text(part))
                 index += 1
             elif isinstance(part, RetryFeedbackPart):
-                wire_kind, wire_text = retry_feedback_wire_parts(part)
-                if bonsai and wire_kind == "system-prompt":
-                    append("user", f"<system>{wire_text}</system>")
-                else:
-                    append("system" if wire_kind == "system-prompt" else "user", wire_text)
+                append(*self._retry_feedback_segment(part, bonsai=bonsai))
                 index += 1
             else:
-                results = []
-                while index < len(parts) and (
-                    isinstance(parts[index], ToolReturnPart) or is_legacy_retry_prompt(parts[index])
-                ):
-                    current = parts[index]
-                    if isinstance(current, ToolReturnPart) and current.outcome != "retried":
-                        results.append(
-                            f"Tool result {len(results) + 1} ({current.tool_name}):\n{stable_text(current.content)}"
-                        )
-                    else:
-                        results.append(
-                            _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
-                        )
-                    index += 1
+                results, index = self._tool_result_texts(parts, index)
                 if not results:
                     raise EngineError(f"unsupported request part: {type(part).__name__}")
                 append_results(results)

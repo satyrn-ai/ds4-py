@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from .loader import Library
 
 from ds4py.abi.shaders import metal_source_env
-from ds4py.errors import EmptyPromptError, EngineError, EngineLockedError
+from ds4py.errors import AbiMismatch, EmptyPromptError, EngineError, EngineLockedError
 
 from . import chat, payload, structs
 from ._results import bool_result, int_result
@@ -247,12 +247,26 @@ class NativeEngine(_Handle):
 
         deep, glm, qwen = get("is_deepseek41"), get("is_glm_dsa"), get("is_qwen4")
         mellum = get("is_mellum") if self._lib.has("ds4_engine_is_mellum") else False
+        model_id = get("model_id")
         variant = (
             int_result(self._call("ds4_engine_model_variant")) if self._lib.has("ds4_engine_model_variant") else None
         )
+        if model_id == MODEL_VARIANT_BONSAI2_9B:
+            if variant is None:
+                raise AbiMismatch(
+                    "Bonsai 2 9B model identified but ds4_engine_model_variant is unavailable; "
+                    "install the Satyrn extension bindings or a library that supports variant identification"
+                )
+            if variant != MODEL_VARIANT_BONSAI2_9B:
+                raise AbiMismatch(
+                    f"Bonsai 2 9B model identified by model id {model_id} but "
+                    f"ds4_engine_model_variant reports {variant}"
+                )
+        elif variant == MODEL_VARIANT_BONSAI2_9B:
+            raise AbiMismatch(f"ds4_engine_model_variant reports Bonsai 2 9B but model id is {model_id}")
         return EngineInfo(
             get("model_name").decode(),
-            get("model_id"),
+            model_id,
             family_of(deepseek41=deep, glm=glm, qwen=qwen, mellum=mellum),
             deep,
             glm,

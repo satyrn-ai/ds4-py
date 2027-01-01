@@ -46,9 +46,22 @@ class PromptBuilder:
 
     def _tokenize_spans(self, spans: Iterable[BonsaiSpan]) -> list[int]:
         tokens: list[int] = []
+        trusted: list[str] = []
+
+        def flush_trusted() -> None:
+            if trusted:
+                tokens.extend(self.engine.tokenize("".join(trusted), rendered=True))
+                trusted.clear()
+
         for text, rendered in spans:
-            if text:
-                tokens.extend(self.engine.tokenize(text, rendered=rendered))
+            if not text:
+                continue
+            if rendered:
+                trusted.append(text)
+                continue
+            flush_trusted()
+            tokens.extend(self.engine.tokenize(text, rendered=False))
+        flush_trusted()
         return tokens
 
     def begin(
@@ -110,6 +123,12 @@ class PromptBuilder:
 
     def _qwen_close(self) -> list[int]:
         return self.engine.tokenize("<|im_end|>", rendered=True) + self.engine.tokenize("\n")
+
+    def note(self, prefix: Sequence[int], text: str) -> list[int]:
+        """Render one mid-conversation application note in a template-legal form."""
+        if self.bonsai:
+            return self.message(prefix, "user", f"<system>{text}</system>")
+        return self.message(prefix, "system", "\n" + text)
 
     def message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:
         """Render one role delta against prefix, keeping text untrusted."""

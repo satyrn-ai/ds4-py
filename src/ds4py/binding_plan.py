@@ -307,7 +307,7 @@ def _append_notes(
     if builder.preview is not None:
         notes.extend(builder.preview.notes(preceding))
     for text, subtype in notes:
-        tokens = PromptBuilder(state.session.engine).message(builder.scratch.transcript.tokens, "system", "\n" + text)
+        tokens = PromptBuilder(state.session.engine).note(builder.scratch.transcript.tokens, text)
         meta = {"text": text}
         if bool(subtype):
             meta["subtype"] = subtype
@@ -386,7 +386,12 @@ def plan_transition(
     candidates = list(prepared.candidates)
     _validate(candidates)
     _validate_feedback_ownership(candidates)
-    keyed = keyed_messages(candidates, state.records, state.bound_messages)
+    keyed = keyed_messages(
+        candidates,
+        state.records,
+        state.bound_messages,
+        bonsai=state.session.engine.info.is_bonsai2_9b,
+    )
     preview = provider.preview() if provider is not None else None
     restored = {key: list(notes) for key, notes in state.restored_notes.items()}
     scratch = ScratchSession(state.session.engine)

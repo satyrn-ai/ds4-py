@@ -34,6 +34,7 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
+from ds4py.binding_provenance import prepare_provenance
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
 from ds4py.capabilities.context import TOOL_RESULT_DOES_NOT_FIT, ContextRequest, RoomResult
@@ -99,7 +100,9 @@ def _deferred_skill_script(actions: list[str]) -> Any:
     return script
 
 
-async def _run_deferred_skill_agent(filler: int, result_size: int) -> tuple[Any, MessageBinder, list[SessionEvent]]:
+async def _run_deferred_skill_agent(
+    filler: int, result_size: int, *, bonsai: bool = False
+) -> tuple[Any, MessageBinder, list[SessionEvent]]:
     capabilities = [_DeferredSkill("cap0", 800), _DeferredSkill("cap1", 5000), _DeferredSkill("cap2", 2400)]
     raw_load = [
         f"<tool_call>\n<function=load_capability>\n<parameter=id>\ncap{index}\n</parameter>\n</function>\n</tool_call>"
@@ -107,7 +110,13 @@ async def _run_deferred_skill_agent(filler: int, result_size: int) -> tuple[Any,
     ]
     raw_ping = "<tool_call>\n<function=ping_big>\n</function>\n</tool_call>"
     actions = [raw_load[0], raw_load[1], raw_ping, raw_load[2], "done"]
-    info = replace(FakeNative()._info, family="qwen", is_qwen4=True)
+    info = replace(
+        FakeNative()._info,
+        family="qwen",
+        is_qwen4=True,
+        is_bonsai2_9b=bonsai,
+        model_id=10 if bonsai else 0,
+    )
     native = FakeNative(info=info, script=_deferred_skill_script(actions))
     with ds4py.open("f.gguf", ctx=20480, think=ThinkMode.NONE, native=native) as engine:
         session = engine.session()
@@ -133,6 +142,21 @@ def test_pending_loaded_instruction_is_counted_once_after_compaction() -> None:
     assert result.output == "done"
     assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
     assert binder.records()
+
+
+def test_bonsai_capability_reload_and_compaction_preserve_bound_history() -> None:
+    result, binder, events = asyncio.run(_run_deferred_skill_agent(filler=5000, result_size=6000, bonsai=True))
+
+    assert result.output == "done"
+    assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
+    prepared = prepare_provenance(
+        result.all_messages(),
+        binder.export_segments(),
+        loaded=None,
+        bonsai=True,
+    )
+    assert prepared.records == binder.records()
+    assert all(record.key for record in prepared.records)
 
 
 def test_unfit_pending_load_capability_rejects_with_a_failed_tool_return() -> None:

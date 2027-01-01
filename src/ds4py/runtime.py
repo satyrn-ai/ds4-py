@@ -878,8 +878,9 @@ class AgentRuntime:
         # fork instead of inferring canonical identity from runtime status.
         candidates = self.model.binder.adopt(host_messages, publish=False)
         current = self._messages[: len(candidates)]
+        bonsai = self.model.session.engine.info.is_bonsai2_9b
         if len(candidates) <= len(self._messages) and all(
-            message_content_hash(candidate) == message_content_hash(accepted)
+            message_content_hash(candidate, bonsai=bonsai) == message_content_hash(accepted, bonsai=bonsai)
             for candidate, accepted in zip(candidates, current, strict=True)
         ):
             # Pax can add instruction bookkeeping after the interrupted

@@ -8,7 +8,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, override
 from uuid import uuid4
 
-from pydantic_ai.messages import InstructionDeltaPart, InstructionPart, ModelRequest, SystemPromptPart, UserPromptPart
+from pydantic_ai.messages import (
+    CapabilityInstructionSource,
+    CapabilityLoadDeltaPart,
+    InstructionDeltaPart,
+    InstructionPart,
+    ModelRequest,
+    SystemPromptPart,
+    UserPromptPart,
+)
 
 from ds4py.async_session import run_session_operation, session_operation_owner
 from ds4py.capabilities.compaction_tail import plan_tail
@@ -126,9 +134,20 @@ class LLMCompaction(ContextStrategy):
                 for part in message.parts
                 if isinstance(part, (SystemPromptPart, InstructionPart, InstructionDeltaPart))
             ]
+            loaded: list[str] = []
+            for part in parts:
+                if (
+                    isinstance(part, InstructionDeltaPart)
+                    and part.id is not None
+                    and isinstance(part.id.source, CapabilityInstructionSource)
+                    and part.id.source.id
+                    and part.id.source.id not in loaded
+                ):
+                    loaded.append(part.id.source.id)
+            load_record = [CapabilityLoadDeltaPart(loaded=loaded)] if loaded else []
             key = uuid4().hex
             request = ModelRequest(
-                [*parts, UserPromptPart(summary.summary)],
+                [*load_record, *parts, UserPromptPart(summary.summary)],
                 instructions=next(
                     (
                         message.instructions

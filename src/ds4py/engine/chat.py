@@ -192,7 +192,7 @@ def append_system_note(
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
-        tokens = builder.message(history.transcript.tokens, "system", "\n" + text)
+        tokens = builder.note(history.transcript.tokens, text)
         meta: dict[str, str] = {"text": text}
         if bool(subtype):
             meta["subtype"] = subtype

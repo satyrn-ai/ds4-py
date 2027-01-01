@@ -290,3 +290,73 @@ def test_tool_prompt_payload_markers_are_not_promoted() -> None:
             == definition.description.encode()
             for index in range(len(tokens) - len(engine.tokenize(definition.description)) + 1)
         )
+
+
+def test_adjacent_trusted_spans_tokenize_as_one_rendered_run() -> None:
+    from types import SimpleNamespace
+
+    calls: list[tuple[str, bool]] = []
+
+    class _Engine:
+        info = SimpleNamespace(family="qwen", is_bonsai2_9b=True)
+
+        def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
+            calls.append((text, rendered))
+            return [len(text)] if rendered else [200 + len(text)]
+
+    builder = PromptBuilder(cast("Any", _Engine()))
+    spans = [
+        ("<|im_start|>assistant\n", True),
+        ("<think>\n", True),
+        ("", False),
+        ("\n</think>\n\n", True),
+    ]
+    full = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    assert builder._tokenize_spans(spans) == [len(full)]
+    assert calls == [(full, True)]
+
+
+def test_system_note_projects_to_user_system_message_under_bonsai() -> None:
+    from datetime import datetime
+
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    from ds4py.binding import MessageBinder
+    from ds4py.capabilities.system_notes import DS4SystemNotes
+
+    with fixtures.bonsai_engine(think=ThinkMode.NONE) as engine:
+        session = engine.session()
+        notes = DS4SystemNotes(session, clock=lambda: datetime(2024, 1, 1, 12, 0, 0))
+        binder = MessageBinder(session)
+        binder.note_provider = notes
+        binder.prepare([ModelRequest([UserPromptPart("hello")])], instructions="rules")
+        segments = list(session.transcript.segments)
+        assert segments[0].kind == "system"
+        note = next(segment for segment in segments if segment.kind == "note")
+        note_text = fixtures.decode(engine, session.transcript.tokens[note.start : note.end]).decode()
+        assert note_text.startswith("<|im_start|>user\n<system>Current local date and time at session start: ")
+        assert note_text.endswith(".</system><|im_end|>\n")
+        assert all(segment.kind != "system" for segment in segments[1:])
+
+    with fixtures.bonsai_engine(think=ThinkMode.NONE) as engine:
+        session = engine.session()
+        session.start_chat()
+        segment = session.append_system_note("remember this", subtype="hints_on")
+        text = fixtures.decode(engine, session.transcript.tokens[segment.start : segment.end]).decode()
+        assert text == "<|im_start|>user\n<system>remember this</system><|im_end|>\n"
+
+
+def test_framework_added_system_note_is_not_rendered_as_a_late_system_message() -> None:
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.models import _FrameworkNote
+
+    from ds4py.binding import MessageBinder
+
+    note = _FrameworkNote(content="Mid-conversation system messages arrive as <system> blocks.")
+    message = ModelRequest([note, UserPromptPart("hello")])
+    with fixtures.bonsai_engine(think=ThinkMode.NONE) as engine:
+        session = engine.session()
+        MessageBinder(session).prepare([message], instructions="rules")
+        text = fixtures.decode(engine, session.transcript.tokens).decode()
+        assert "Mid-conversation system messages" not in text
+        assert text.endswith("<|im_start|>user\nhello<|im_end|>\n")

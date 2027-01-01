@@ -33,11 +33,19 @@ async def commit_compaction(
     binder's records nor ``messages`` have changed. The remaining steps assign
     the already prepared values.
     """
-    prepared = prepare_provenance(
-        compacted_messages,
-        replacement.segments,
-        loaded=len(replacement.tokens),
-    )
+    if binder.session.engine.info.is_bonsai2_9b:
+        prepared = prepare_provenance(
+            compacted_messages,
+            replacement.segments,
+            loaded=len(replacement.tokens),
+            bonsai=True,
+        )
+    else:
+        prepared = prepare_provenance(
+            compacted_messages,
+            replacement.segments,
+            loaded=len(replacement.tokens),
+        )
     plan: Plan | None = None
     # Validate the strict owner on its loop, not inside an inherited executor.
     authority = operations.issue_authority("replacement") if operations is not None else None
