@@ -143,6 +143,8 @@ def run_round(
                     control=control,
                     resume=resuming,
                     decode_step=session._decode_step,
+                    resolved_sampling=session.engine.sampling_defaults,
+                    sampling_observer=session._sampling_observer,
                 ),
                 pause_on_reserve=True,
             )

@@ -10,13 +10,14 @@ from ds4py.errors import EngineError
 from .events import Event, Token
 from .logits import LogitsHook, LogitsView
 from .pause import ControlSpan
+from .sampling import NativeSamplingArguments, SamplingDecision, SamplingObserver, SamplingPolicy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ds4py._native.protocol import EngineHandle, SessionHandle
 
-    from .sampling import Rng, SamplingPolicy
+    from .sampling import Rng
     from .stream import RoundStream
     from .transcript import Transcript
 
@@ -41,6 +42,8 @@ class GenerateJob:
     resume: bool = False
     sampled_tokens: list[int] = field(default_factory=list)
     decode_step: DecodeStep | None = None
+    resolved_sampling: SamplingPolicy | None = None
+    sampling_observer: SamplingObserver | None = None
 
     def __post_init__(self) -> None:
         if self.stream is not None and self.stream.control is not self.control:
@@ -74,6 +77,7 @@ class DecodeContext:
         emit: Callable[[Event], None],
         session: SessionHandle | None = None,
         poison: Callable[[BaseException], None] | None = None,
+        decode_step_name: str = "DecodeContext",
     ) -> None:
         self.rng = job.rng.state
         self.reason: str | None = None
@@ -82,6 +86,7 @@ class DecodeContext:
         self._cancelled, self._emit = cancelled, emit
         self._session = session
         self._poison = poison
+        self._decode_step_name = decode_step_name
         self._accepted = 0
         self._committed = False
         self._sampled_tokens = job.stream.sampled_tokens if job.stream is not None else job.sampled_tokens
@@ -193,16 +198,87 @@ class DecodeContext:
         return self._engine.is_stop_for_think_mode(token, self._job.think_mode)
 
     def sample(self, session: SessionHandle) -> int:
-        policy = self.sampling()
-        return session.sample(policy.temperature, policy.top_k, policy.top_p, policy.min_p, self.rng)
+        policy, override_reason = self._sampling_policy_decision()
+        token = session.sample(policy.temperature, policy.top_k, policy.top_p, policy.min_p, self.rng)
+        self._observe_sampling(session, token, policy, override_reason)
+        return token
 
-    def sampling(self) -> SamplingPolicy:
+    def _sampling_policy_decision(self) -> tuple[SamplingPolicy, str | None]:
         policy = self._job.sampling
         overlay = self._overlay
         stream = overlay.stream if overlay is not None else self._job.stream
         if stream is not None and stream.parser.wants_greedy_sampling():
-            return replace(policy, temperature=0.0, top_k=0, top_p=1.0, min_p=0.0)
-        return policy
+            return (
+                replace(policy, temperature=0.0, top_k=0, top_p=1.0, min_p=0.0),
+                "parser_structural_greedy",
+            )
+        return policy, None
+
+    def sampling(self) -> SamplingPolicy:
+        return self._sampling_policy_decision()[0]
+
+    def _observe_sampling(
+        self,
+        session: SessionHandle,
+        token: int,
+        policy: SamplingPolicy,
+        override_reason: str | None,
+    ) -> None:
+        """Publish one immutable decision without affecting decode behavior."""
+        observer = self._job.sampling_observer
+        if observer is None:
+            return
+        try:
+            info = self._engine.info()
+            overlay = self._overlay
+            stream = overlay.stream if overlay is not None else self._job.stream
+            snapshot = stream.snapshot if stream is not None else None
+            parser = stream.parser if stream is not None else None
+            requested = self._job.sampling
+            resolved = self._job.resolved_sampling or requested
+            supported_fn = getattr(session, "presence_penalty_supported", None)
+            presence_supported = bool(supported_fn()) if callable(supported_fn) else None
+            position = overlay.block_position + len(overlay.token_ids) if overlay is not None else session.pos()
+            observer(
+                SamplingDecision(
+                    token_position=position,
+                    round_token_index=self._accepted,
+                    token_id=token,
+                    model_family=info.family,
+                    model_name=info.name,
+                    is_bonsai2_9b=info.is_bonsai2_9b,
+                    is_qwen4=info.is_qwen4,
+                    is_qwen4_35b=info.is_qwen4_35b,
+                    is_mellum=info.is_mellum,
+                    think_mode=self._job.think_mode,
+                    in_think=bool(snapshot and snapshot.in_think),
+                    think_tokens=stream.think_tokens if stream is not None else 0,
+                    tool_parser_state=snapshot.state if snapshot is not None else None,
+                    parser_wants_structural_greedy=(parser.wants_greedy_sampling() if parser is not None else False),
+                    param_close_prefix=snapshot.param_close_prefix if snapshot is not None else None,
+                    requested_policy=requested,
+                    resolved_policy=resolved,
+                    effective_policy=policy,
+                    override_reason=override_reason,
+                    presence_penalty=requested.presence_penalty,
+                    presence_penalty_active=requested.presence_penalty != 0.0,
+                    presence_penalty_initialized=not self._job.resume,
+                    presence_penalty_resumed=self._job.resume,
+                    presence_penalty_supported=presence_supported,
+                    native_arguments=NativeSamplingArguments(
+                        call="ds4_session_sample",
+                        temperature=policy.temperature,
+                        top_k=policy.top_k,
+                        top_p=policy.top_p,
+                        min_p=policy.min_p,
+                    ),
+                    sampling_implementation_path=(
+                        f"{self._decode_step_name}.sample->DecodeContext.sample->NativeSession.sample"
+                    ),
+                )
+            )
+        except Exception:  # noqa: BLE001 - Telemetry must not change generation behavior.
+            return
 
     def cancelled(self) -> bool:
         return self._cancelled()
@@ -557,6 +633,7 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
         emit=emit,
         session=session,
         poison=poison,
+        decode_step_name=type(decode_step).__name__,
     )
     if job.resume:
         ctx.resume()

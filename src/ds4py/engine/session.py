@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from .plan import Plan
     from .prefix import PrefixTurn
     from .tool_prompt import ToolDefinition
-from .sampling import Rng, SamplingOverrides, SamplingPolicy
+from .sampling import Rng, SamplingObserver, SamplingOverrides, SamplingPolicy
 from .transcript import Segment, Transcript, TranscriptReplacement, TranscriptView, validate_segment_coverage
 from .worker import (
     EngineWorker,
@@ -271,6 +271,7 @@ class Session:
         self._rng = Rng(engine.sampling_defaults.seed)
         self._decode_step: DecodeStep | None = None
         self._logits_hooks: list[LogitsHook] = []
+        self._sampling_observer: SamplingObserver | None = None
         self._lifecycle = SessionLifecycle()
 
     @property
@@ -663,6 +664,21 @@ class Session:
                 raise EngineError("cannot add a logits hook during an active round")
             self._logits_hooks.append(hook)
 
+    @property
+    def sampling_observer(self) -> SamplingObserver | None:
+        """Return the optional read-only per-token sampling observer."""
+        return self._sampling_observer
+
+    def set_sampling_observer(self, observer: SamplingObserver | None) -> None:
+        """Install or clear the optional sampling observer between rounds.
+
+        The observer receives immutable decisions and cannot change sampling,
+        parser state, or random state. Detailed telemetry stays optional.
+        """
+        with self._history.edit():
+            self._reject_paused_round("sampling observer")
+            self._sampling_observer = observer
+
     def _publish(self, event: Event) -> None:
         self._lifecycle.emit(type(event).__name__, event=event)
 
@@ -771,6 +787,8 @@ class Session:
                 resume=resuming,
                 sampled_tokens=sampled_tokens,
                 decode_step=self._decode_step,
+                resolved_sampling=self._engine.sampling_defaults,
+                sampling_observer=self._sampling_observer,
             )
             yield from self._job_events(job)
         finally:
