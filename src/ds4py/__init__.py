@@ -15,6 +15,7 @@ from .errors import (
     LibraryNotFound,
     MissingBinding,
     ModelFileError,
+    NumericalCaptureError,
     TypeMapError,
     WorkerPoisonedError,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "LogitsView",
     "MissingBinding",
     "ModelFileError",
+    "NumericalCaptureError",
     "Session",
     "ThinkMode",
     "TypeMapError",

@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from .plan import Plan
     from .prefix import PrefixTurn
     from .tool_prompt import ToolDefinition
+from .numerical import NumericalCaptureRequest, TeacherForcedCapture, capture_teacher_forced
 from .sampling import Rng, SamplingObserver, SamplingOverrides, SamplingPolicy
 from .transcript import Segment, Transcript, TranscriptReplacement, TranscriptView, validate_segment_coverage
 from .worker import (
@@ -826,6 +827,16 @@ class Session:
                 yield from self._raw_round(max_tokens, sampling, stop_sequences)
         finally:
             self._history.end_round()
+
+    def capture_teacher_forced(self, request: NumericalCaptureRequest) -> TeacherForcedCapture:
+        """Capture exact forced-prefix distributions and restore session state.
+
+        The capture runs on the engine worker between rounds, copies raw
+        logits, never samples or writes logits, and restores the native
+        snapshot before returning.
+        """
+        self._history.require_idle()
+        return self._worker.call(lambda engine, session: capture_teacher_forced(engine, session, request)).result()
 
     def plan(self, tokens: Sequence[int] | None = None) -> Plan:
         return self._worker.plan(self._history.transcript.tokens if tokens is None else tokens)

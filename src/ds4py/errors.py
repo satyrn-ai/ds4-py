@@ -94,3 +94,7 @@ class CheckpointError(Ds4pyError):
 
 class StoreError(Ds4pyError):
     """Session store failure."""
+
+
+class NumericalCaptureError(Ds4pyError):
+    """Teacher-forced numerical capture rejected an input or observed value."""
