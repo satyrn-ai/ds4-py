@@ -188,7 +188,7 @@ class DS4Model(Model):
                 "context_window": self.session.engine.config.ctx,
                 "supports_thinking": True,
                 "supports_tools": True,
-                "supports_inline_system_prompts": True,
+                "supports_inline_system_prompts": not self.session.engine.info.is_bonsai2_9b,
                 "supports_json_schema_output": False,
                 "supports_json_object_output": False,
                 "default_structured_output_mode": "prompted",

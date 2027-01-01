@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .bonsai_prompt import tool_block_spans
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
@@ -37,6 +39,8 @@ class ToolPromptGenerator:
 
     def spans(self, definitions: Iterable[ToolDefinition]) -> list[ToolPromptSpan]:
         """Separate trusted template markup from plain serialized definitions."""
+        if self.family == "bonsai2_9b":
+            return [ToolPromptSpan(text, rendered) for text, rendered in tool_block_spans(list(definitions))]
         payloads = [
             {
                 "name": item.name,

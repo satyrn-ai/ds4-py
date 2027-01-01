@@ -25,6 +25,7 @@ from ._results import bool_result, int_result
 from .modelcheck import inspect_model
 from .protocol import (
     BACKENDS,
+    MODEL_VARIANT_BONSAI2_9B,
     CancelFn,
     EngineConfig,
     EngineInfo,
@@ -246,6 +247,9 @@ class NativeEngine(_Handle):
 
         deep, glm, qwen = get("is_deepseek41"), get("is_glm_dsa"), get("is_qwen4")
         mellum = get("is_mellum") if self._lib.has("ds4_engine_is_mellum") else False
+        variant = (
+            int_result(self._call("ds4_engine_model_variant")) if self._lib.has("ds4_engine_model_variant") else None
+        )
         return EngineInfo(
             get("model_name").decode(),
             get("model_id"),
@@ -262,6 +266,7 @@ class NativeEngine(_Handle):
             mtp_exact_sampling=(get("mtp_exact_sampling") if self._lib.has("ds4_engine_mtp_exact_sampling") else False),
             has_speculative=self._lib.has("ds4_session_eval_speculative"),
             has_qwen4_sampling_defaults=self._lib.has("ds4_apply_qwen4_sampling_defaults"),
+            is_bonsai2_9b=variant == MODEL_VARIANT_BONSAI2_9B,
         )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:

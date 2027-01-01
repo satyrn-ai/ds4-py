@@ -60,8 +60,12 @@ def summary_budget(ctx: int) -> int:
 
 def summary_suffix(engine: Engine, prefix: Sequence[int], *, prompt: str = SUMMARY_PROMPT) -> tuple[int, ...]:
     """Render a private user prompt and no-think opener against the caller prefix."""
-    tokens = PromptBuilder(engine).message(prefix, "user", prompt)
-    tokens.extend(engine._assistant_prefix([*prefix, *tokens], ThinkMode.NONE))
+    builder = PromptBuilder(engine)
+    tokens = builder.message(prefix, "user", prompt)
+    if engine.info.is_bonsai2_9b:
+        tokens.extend(builder.bonsai_assistant_prefix(ThinkMode.NONE))
+    else:
+        tokens.extend(engine._assistant_prefix([*prefix, *tokens], ThinkMode.NONE))
     return tuple(tokens)
 
 

@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "family": "bonsai2_9b",
+  "architecture": "qwen35",
+  "template": {
+    "filename": "chat_template.jinja",
+    "bytes": 7756,
+    "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+  },
+  "capabilities": {
+    "thinking_template_argument": "enable_thinking",
+    "reasoning_effort_supported": false,
+    "supports_inline_system_prompts": false,
+    "late_system_error": "System message must be at the beginning.",
+    "capability_projection_kind": "user-system-wrapper",
+    "capability_projection_qualification": "outstanding"
+  }
+}

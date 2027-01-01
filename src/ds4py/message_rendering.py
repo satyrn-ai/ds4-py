@@ -164,11 +164,25 @@ def _retry_text(part: LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart
     return text if text.startswith("Tool error:") else "Tool error: " + text
 
 
+def _tool_call_arguments(args: str | Mapping[str, object] | None) -> Mapping[str, object]:
+    value: object = json.loads(args) if isinstance(args, str) else args
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
+        raise ValueError("tool call arguments must be a mapping")
+    return cast("Mapping[str, object]", value)
+
+
 class MessageRenderer:
     """Render one message history without owning prefix-binding state."""
 
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
+
+    def _bonsai_enabled(self) -> bool:
+        engine = getattr(self, "engine", None)
+        info = getattr(engine, "info", None)
+        return bool(getattr(info, "is_bonsai2_9b", False))
 
     @staticmethod
     def _instruction_part_text(part: object) -> str | None:
@@ -181,6 +195,14 @@ class MessageRenderer:
         if isinstance(part, InstructionCapabilityPart):
             return stable_text(part.model_content())
         return None
+
+    def _instruction_segment(self, part: object, *, bonsai: bool) -> tuple[str, str] | None:
+        if bonsai and isinstance(part, InstructionDeltaPart):
+            return "user", f"<system>{part.render(inline_system=False)}</system>"
+        if bonsai and isinstance(part, InstructionCapabilityPart):
+            return "user", f"<system>{stable_text(part.model_content())}</system>"
+        text = self._instruction_part_text(part)
+        return None if text is None else ("system", text)
 
     def request_segments(
         self,
@@ -205,6 +227,7 @@ class MessageRenderer:
                 prefix = (*prefix, *tokens)
 
         parts = list(message.parts)
+        bonsai = self._bonsai_enabled()
         index = 0
         while index < len(parts):
             part = parts[index]
@@ -218,21 +241,24 @@ class MessageRenderer:
                     InstructionCapabilityPart,
                 ),
             ):
-                text = self._instruction_part_text(part)
-                if text is not None:
-                    append("system", text)
+                segment = self._instruction_segment(part, bonsai=bonsai)
+                if segment is not None:
+                    append(*segment)
                 index += 1
             elif isinstance(part, CompactionPart):
                 body, note = compaction_summary_parts(part)
                 append("user", body)
-                append("system", note)
+                append("user" if bonsai else "system", f"<system>{note}</system>" if bonsai else note)
                 index += 1
             elif isinstance(part, UserPromptPart):
                 append("user", user_prompt_text(part))
                 index += 1
             elif isinstance(part, RetryFeedbackPart):
                 wire_kind, wire_text = retry_feedback_wire_parts(part)
-                append("system" if wire_kind == "system-prompt" else "user", wire_text)
+                if bonsai and wire_kind == "system-prompt":
+                    append("user", f"<system>{wire_text}</system>")
+                else:
+                    append("system" if wire_kind == "system-prompt" else "user", wire_text)
                 index += 1
             else:
                 results = []
@@ -341,7 +367,54 @@ class MessageRenderer:
         assistant_prefix, _ = self._assistant_prefix(builder, prefix, parts, sampled=True)
         return [RenderedSegment("assistant_prefix", assistant_prefix), *recorded]
 
-    def response_segments(  # noqa: PLR0915 - Response rendering handles every message-part family.
+    def _bonsai_response_segments(
+        self,
+        builder: PromptBuilder,
+        prefix: Sequence[int],
+        message: ModelResponse,
+        *,
+        after_last_query: bool,
+    ) -> list[RenderedSegment]:
+        reasoning_parts: list[str] = []
+        content_parts: list[str] = []
+        tool_calls: list[tuple[str, Mapping[str, object]]] = []
+        for part in _content_parts(message):
+            if isinstance(part, ThinkingPart):
+                reasoning_parts.append(part.content)
+            elif isinstance(part, TextPart):
+                content_parts.append(part.content)
+            elif isinstance(part, ToolCallPart):
+                tool_calls.append((part.tool_name, _tool_call_arguments(part.args)))
+            else:
+                raise AssertionError("unsupported Bonsai response part")
+        reasoning = "\n".join(reasoning_parts) if reasoning_parts else None
+        tokens = builder.bonsai_assistant(
+            prefix,
+            content="".join(content_parts),
+            reasoning_content=reasoning,
+            tool_calls=tool_calls,
+            after_last_query=after_last_query,
+        )
+        return [RenderedSegment("assistant", tokens)]
+
+    def response_segments(
+        self,
+        builder: PromptBuilder,
+        prefix: Sequence[int],
+        message: ModelResponse,
+        *,
+        bonsai_after_last_query: bool = False,
+    ) -> list[RenderedSegment]:
+        if self._bonsai_enabled():
+            return self._bonsai_response_segments(
+                builder,
+                prefix,
+                message,
+                after_last_query=bonsai_after_last_query,
+            )
+        return self._family_response_segments(builder, prefix, message)
+
+    def _family_response_segments(  # noqa: PLR0915 - Response rendering handles every message-part family.
         self,
         builder: PromptBuilder,
         prefix: Sequence[int],
@@ -427,6 +500,8 @@ class MessageRenderer:
         message: ModelMessage,
         key: str,
         content_hash: str,
+        *,
+        bonsai_after_last_query: bool = False,
     ) -> tuple[int, int]:
         """Append one message and return its start and end token positions."""
         start = len(target.transcript)
@@ -436,7 +511,12 @@ class MessageRenderer:
         else:
             segments = self._recorded_response_segments(builder, target.transcript.tokens, message, content_hash)
             if segments is None:
-                segments = self.response_segments(builder, target.transcript.tokens, message)
+                segments = self.response_segments(
+                    builder,
+                    target.transcript.tokens,
+                    message,
+                    bonsai_after_last_query=bonsai_after_last_query,
+                )
         meta = {"key": key, "content_hash": content_hash, "source": "rendered"}
         sampled = isinstance(message, ModelResponse) and _is_sampled(message)
         for segment in segments:

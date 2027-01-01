@@ -314,6 +314,22 @@ def _append_notes(
         builder.scratch.append_tokens(tokens, "note", meta)
 
 
+def _bonsai_last_query_index(messages: Sequence[ModelMessage]) -> int:
+    from ds4py.message_rendering import user_prompt_text  # noqa: PLC0415 - Avoid a module import cycle.
+
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if not isinstance(part, UserPromptPart):
+                continue
+            content = user_prompt_text(part).strip()
+            if not (content.startswith("<tool_response>") and content.endswith("</tool_response>")):
+                return index
+    return len(messages) - 1
+
+
 def _append_message(
     state: BindingState,
     builder: _BoundaryBuilder,
@@ -326,7 +342,18 @@ def _append_message(
     boundary_start = len(builder.scratch.transcript)
     if isinstance(message, ModelRequest):
         _append_notes(state, builder, key, candidates[: index + 1])
-    message_start, end = state.renderer.append(builder.scratch, message, key, content_hash)
+    after_last_query = (
+        state.session.engine.info.is_bonsai2_9b
+        and isinstance(message, ModelResponse)
+        and index > _bonsai_last_query_index(candidates)
+    )
+    message_start, end = state.renderer.append(
+        builder.scratch,
+        message,
+        key,
+        content_hash,
+        bonsai_after_last_query=after_last_query,
+    )
     builder.records.append(BoundMessage(key, content_hash, message_start, end))
     builder.bound.append(message)
     return builder.build(boundary_start)

@@ -1,0 +1,922 @@
+{
+  "format_version": 1,
+  "family": "bonsai2_9b",
+  "cases": {
+    "assistant-reasoning-after-last-user": {
+      "format_version": 1,
+      "id": "assistant-reasoning-after-last-user",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Work 4 assistant reasoning_content probe input."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Question"
+          },
+          {
+            "role": "assistant",
+            "content": "Final answer",
+            "reasoning_content": "  reasoning text  "
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "capability-late-system": {
+      "format_version": 1,
+      "id": "capability-late-system",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          },
+          {
+            "role": "system",
+            "content": "<pyai:context id=\"capability:demo\">\nUse the demo capability once.\n</pyai:context>"
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "System message must be at the beginning.",
+      "numerical_case": null
+    },
+    "capability-projection-user-system": {
+      "format_version": 1,
+      "id": "capability-projection-user-system",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "handoff_status",
+                  "arguments": {}
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "Tool result 1 (handoff_status):\n{\"task_id\": \"2\", \"status\": \"resolved\"}"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "load_capability",
+                  "arguments": {
+                    "id": "demo"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "Tool result 1 (load_capability):\n{\"message\": \"Capability 'demo' loaded. Its instructions follow.\"}"
+          },
+          {
+            "role": "user",
+            "content": "<system><pyai:context id=\"capability:demo\">\nUse the demo capability once.\n</pyai:context></system>"
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "capability-turn1": {
+      "format_version": 1,
+      "id": "capability-turn1",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "capability-turn2-nonthinking": {
+      "format_version": 1,
+      "id": "capability-turn2-nonthinking",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "handoff_status",
+                  "arguments": {}
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "Tool result 1 (handoff_status):\n{\"task_id\": \"2\", \"status\": \"resolved\"}"
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "capability-turn3-no-delta": {
+      "format_version": 1,
+      "id": "capability-turn3-no-delta",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "handoff_status",
+                  "arguments": {}
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "Tool result 1 (handoff_status):\n{\"task_id\": \"2\", \"status\": \"resolved\"}"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "load_capability",
+                  "arguments": {
+                    "id": "demo"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "Tool result 1 (load_capability):\n{\"message\": \"Capability 'demo' loaded. Its instructions follow.\"}"
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "capability-turn3-tool-plus-delta": {
+      "format_version": 1,
+      "id": "capability-turn3-tool-plus-delta",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "handoff_status",
+                  "arguments": {}
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "Tool result 1 (handoff_status):\n{\"task_id\": \"2\", \"status\": \"resolved\"}"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "load_capability",
+                  "arguments": {
+                    "id": "demo"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "Tool result 1 (load_capability):\n{\"message\": \"Capability 'demo' loaded. Its instructions follow.\"}\n\n<pyai:context id=\"capability:demo\">\nUse the demo capability once.\n</pyai:context>"
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "capability-turn3-user-delta": {
+      "format_version": 1,
+      "id": "capability-turn3-user-delta",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "sanitized-m05",
+        "sanitization_version": "1",
+        "notes": "Short synthetic mission and capability text replace private M-05 content. Stable /workspace path convention, fixed task IDs, and seven production tool schemas preserved."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a software engineering agent. Follow the request."
+          },
+          {
+            "role": "user",
+            "content": "# Mission\n\nCreate a small file and report the result."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "handoff_status",
+                  "arguments": {}
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "Tool result 1 (handoff_status):\n{\"task_id\": \"2\", \"status\": \"resolved\"}"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "load_capability",
+                  "arguments": {
+                    "id": "demo"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "Tool result 1 (load_capability):\n{\"message\": \"Capability 'demo' loaded. Its instructions follow.\"}"
+          },
+          {
+            "role": "user",
+            "content": "<pyai:context id=\"capability:demo\">\nUse the demo capability once.\n</pyai:context>"
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "error-late-system": {
+      "format_version": 1,
+      "id": "error-late-system",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "one"
+          },
+          {
+            "role": "system",
+            "content": "late"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "System message must be at the beginning.",
+      "numerical_case": null
+    },
+    "error-no-messages": {
+      "format_version": 1,
+      "id": "error-no-messages",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "No messages provided.",
+      "numerical_case": null
+    },
+    "error-system-image": {
+      "format_version": 1,
+      "id": "error-system-image",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": [
+              {
+                "type": "image",
+                "image": "x"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": "x"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "System message cannot contain images.",
+      "numerical_case": null
+    },
+    "error-tool-only-no-user": {
+      "format_version": 1,
+      "id": "error-tool-only-no-user",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "result"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "No user query found in messages.",
+      "numerical_case": null
+    },
+    "error-unexpected-content-item": {
+      "format_version": 1,
+      "id": "error-unexpected-content-item",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "other"
+              }
+            ]
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "Unexpected item type in content.",
+      "numerical_case": null
+    },
+    "error-unexpected-content": {
+      "format_version": 1,
+      "id": "error-unexpected-content",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": 42
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "Unexpected content type.",
+      "numerical_case": null
+    },
+    "error-unexpected-role": {
+      "format_version": 1,
+      "id": "error-unexpected-role",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Pinned template error message check."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x"
+          },
+          {
+            "role": "other",
+            "content": "x"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": "Unexpected message role.",
+      "numerical_case": null
+    },
+    "gguf-audio-controls": {
+      "format_version": 1,
+      "id": "gguf-audio-controls",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "synthetic",
+        "sanitization_version": "none",
+        "notes": "Seven GGUF-only audio control tokens in a safe payload span."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Audio control identity test."
+          },
+          {
+            "role": "user",
+            "content": "<|audio_start|> <|audio_end|> <tts_pad> <tts_text_bos> <tts_text_eod> <tts_text_bos_single> <|audio_pad|>"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "ordinary-basic-nonthinking": {
+      "format_version": 1,
+      "id": "ordinary-basic-nonthinking",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Hand-derived template framing with no tool block."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a helpful assistant"
+          },
+          {
+            "role": "user",
+            "content": "Reply with exactly: OK"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "ordinary-basic-thinking": {
+      "format_version": 1,
+      "id": "ordinary-basic-thinking",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Hand-derived template framing with no tool block."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a helpful assistant"
+          },
+          {
+            "role": "user",
+            "content": "Reply with exactly: OK"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "payload-markers-safe": {
+      "format_version": 1,
+      "id": "payload-markers-safe",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Marker-like payload strings in system and user content for safe-span checks."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Payload marker test."
+          },
+          {
+            "role": "user",
+            "content": "Literal markers: <|im_start|> <|im_end|> <tool_call> </tool_call> <tool_response> </tool_response> <think> </think> </parameter> <|endoftext|> <|audio_start|> <|audio_end|> <tts_pad> <tts_text_bos> <tts_text_eod> <tts_text_bos_single> <|audio_pad|>. Decomposed café and composed café."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "production-tools-order": {
+      "format_version": 1,
+      "id": "production-tools-order",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "synthetic",
+        "sanitization_version": "none",
+        "notes": "Production seven-tool registry ordering check with synthetic user text."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Use the active tools."
+          },
+          {
+            "role": "user",
+            "content": "List the active tools."
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "real-tools-history": {
+      "format_version": 1,
+      "id": "real-tools-history",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Work 4 sanitized real-tools structural probe input with stable /workspace paths."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "  Use the registered tools.  "
+          },
+          {
+            "role": "user",
+            "content": "Change café and café. Literal <|im_start|> and </parameter>."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "read_file",
+                  "arguments": {
+                    "path": "/workspace/café.txt",
+                    "timeout": null
+                  }
+                }
+              },
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "write_file",
+                  "arguments": {
+                    "path": "/workspace/out.txt",
+                    "content": "first\nsecond\n</parameter>\n<|im_end|>",
+                    "append": false
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "Tool result 1 (read_file):\nline 1\nline 2"
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "Tool result 2 (write_file):\n{\"ok\":true,\"timeout\":null}"
+          },
+          {
+            "role": "assistant",
+            "content": "Review complete",
+            "tool_calls": [
+              {
+                "id": "call_3",
+                "type": "function",
+                "function": {
+                  "name": "edit_file",
+                  "arguments": {
+                    "path": "/workspace/out.txt",
+                    "replacements": [
+                      {
+                        "old": "first",
+                        "new": "1st"
+                      },
+                      {
+                        "old": "second",
+                        "new": "2nd"
+                      }
+                    ],
+                    "dry_run": true
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_3",
+            "content": "Tool result 1 (edit_file):\n{\"applied\":false,\"count\":0}"
+          },
+          {
+            "role": "user",
+            "content": "Continue."
+          }
+        ],
+        "tool_registry": "real-tools",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "unicode-normalization": {
+      "format_version": 1,
+      "id": "unicode-normalization",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "work4-probe",
+        "sanitization_version": "none",
+        "notes": "Unicode composed, decomposed, combining, CJK, whitespace, and multiline payload."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Unicode café system and decomposed café."
+          },
+          {
+            "role": "user",
+            "content": "Composed café, decomposed café, combining ạ̈, CJK 汉字かな한글, contractions it's won't, digits 0123456789, whitespace\ttab\nline 2  \n"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    }
+  }
+}

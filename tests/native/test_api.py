@@ -596,6 +596,28 @@ def test_open_engine_forwards_the_manifest_profile(
     assert seen == [profile]
 
 
+def test_extension_model_variant_identifies_bonsai2_9b(stub_engine: Any) -> None:
+    import threading
+
+    from ds4py._native.api import NativeEngine
+
+    engine, _ = stub_engine
+    lib = engine._lib
+    probe = object.__new__(NativeEngine)
+    probe._lib = lib
+    probe.raw = int(engine.raw)
+    probe._thread = threading.get_ident()
+    lib._functions["ds4_engine_model_variant"] = lambda _raw: 10
+    try:
+        assert probe._read_info().is_bonsai2_9b is True
+        lib._functions["ds4_engine_model_variant"] = lambda _raw: 8
+        assert probe._read_info().is_bonsai2_9b is False
+        del lib._functions["ds4_engine_model_variant"]
+        assert probe._read_info().is_bonsai2_9b is False
+    finally:
+        lib._functions.pop("ds4_engine_model_variant", None)
+
+
 def test_mellum_identity_is_optional_and_precedes_qwen(stub_engine: Any, stub_mellum_engine: Any) -> None:
     legacy, _ = stub_engine
     mellum, _ = stub_mellum_engine

@@ -3,14 +3,17 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ds4py._native.protocol import THINK_LEVEL_BASE, ThinkMode
 from ds4py.errors import EngineError
 
+from . import bonsai_prompt
 from .tool_prompt import ToolDefinition, ToolPromptGenerator
 from .tool_syntax.text import escape_tool_text
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
+    from .bonsai_prompt import BonsaiSpan
     from .session import Engine
 
 
@@ -32,6 +35,21 @@ class PromptBuilder:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
         self.family = engine.info.family
+        self.bonsai = engine.info.is_bonsai2_9b
+
+    @staticmethod
+    def _thinking_enabled(mode: int) -> bool:
+        value = int(mode)
+        return value in (ThinkMode.LOW, ThinkMode.MEDIUM, ThinkMode.HIGH, ThinkMode.MAX) or (
+            THINK_LEVEL_BASE < value <= THINK_LEVEL_BASE + 100
+        )
+
+    def _tokenize_spans(self, spans: Iterable[BonsaiSpan]) -> list[int]:
+        tokens: list[int] = []
+        for text, rendered in spans:
+            if text:
+                tokens.extend(self.engine.tokenize(text, rendered=rendered))
+        return tokens
 
     def begin(
         self,
@@ -46,6 +64,11 @@ class PromptBuilder:
             if tokens:
                 segments.append(RenderedSegment(kind, tokens))
                 prefix.extend(tokens)
+
+        if self.bonsai:
+            tokens = self._tokenize_spans(bonsai_prompt.system_spans(list(tools), instructions))
+            append("system", tokens)
+            return segments
 
         append("system", self.engine._chat_begin())
         if self.family == "hermes":
@@ -77,7 +100,8 @@ class PromptBuilder:
 
     def _tool_tokens(self, tools: Iterable[ToolDefinition]) -> list[int]:
         tokens: list[int] = []
-        for span in ToolPromptGenerator(self.family).spans(tools):
+        family = "bonsai2_9b" if self.bonsai else self.family
+        for span in ToolPromptGenerator(family).spans(tools):
             tokens.extend(self.engine.tokenize(span.text, rendered=span.rendered))
         return tokens
 
@@ -89,8 +113,13 @@ class PromptBuilder:
 
     def message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:
         """Render one role delta against prefix, keeping text untrusted."""
+        if self.bonsai:
+            return self._bonsai_message(prefix, role, text)
         if role in ("tool", "function"):
             return self._tool_message(prefix, text)
+        return self._family_message(prefix, role, text)
+
+    def _family_message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:
         if self.family == "glm":
             if role in ("system", "developer"):
                 return self.engine._render_message(prefix, "system", "") + self.engine.tokenize(text)
@@ -101,6 +130,50 @@ class PromptBuilder:
                 return self._hermes_assistant(text)
             return self._qwen_open("assistant") + self.engine.tokenize(text) + self._qwen_close()
         return self.engine._render_message(prefix, role, text)
+
+    def _bonsai_message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:
+        if role in ("tool", "function"):
+            return self._tokenize_spans(bonsai_prompt.tool_result_spans([text]))
+        if role in ("system", "developer"):
+            if prefix:
+                raise EngineError("System message must be at the beginning.")
+            content = text.strip()
+            if not content:
+                return []
+            return self._tokenize_spans([("<|im_start|>system\n", True), (content, False), ("<|im_end|>\n", True)])
+        if role == "user":
+            return self._tokenize_spans(bonsai_prompt.user_spans(text))
+        if role == "assistant":
+            return self._tokenize_spans(bonsai_prompt.assistant_spans(text, after_last_query=False))
+        raise EngineError("Unexpected message role.")
+
+    def bonsai_assistant(
+        self,
+        prefix: Sequence[int],
+        *,
+        content: str,
+        reasoning_content: str | None = None,
+        tool_calls: Sequence[tuple[str, Mapping[str, object]]] = (),
+        after_last_query: bool = False,
+    ) -> list[int]:
+        """Render one template-conformant assistant message for restored history."""
+        del prefix
+        calls = tuple(bonsai_prompt.BonsaiToolCall(name, arguments) for name, arguments in tool_calls)
+        return self._tokenize_spans(
+            bonsai_prompt.assistant_spans(
+                content,
+                reasoning_content,
+                calls,
+                after_last_query=after_last_query,
+            )
+        )
+
+    def bonsai_assistant_prefix(self, mode: int | None = None) -> list[int]:
+        """Render the template generation opener for a thinking mode."""
+        resolved = self.engine.think if mode is None else mode
+        return self._tokenize_spans(
+            bonsai_prompt.generation_prefix_spans(enable_thinking=self._thinking_enabled(resolved))
+        )
 
     @staticmethod
     def _without_hermes_reasoning(spans: Iterable[tuple[str, bool]]) -> list[tuple[str, bool]]:
@@ -165,6 +238,9 @@ class PromptBuilder:
         This path is only for genuinely reconstructed history. Ordinary external
         assistant text uses message(), which never renders payload markup.
         """
+        if self.bonsai:
+            content = "".join(text for text, _ in spans)
+            return self._tokenize_spans(bonsai_prompt.assistant_spans(content, after_last_query=False))
         tokens = self.message(prefix, "assistant", "")
         closing = self._qwen_close() if self.family in ("qwen", "hermes") else []
         if closing:
@@ -180,6 +256,8 @@ class PromptBuilder:
 
     def assistant_prefix(self, prefix: Sequence[int]) -> list[int]:
         """Build the family/mode assistant opener through the worker."""
+        if self.bonsai:
+            return self.bonsai_assistant_prefix()
         return self.engine._assistant_prefix(prefix, self.engine.think)
 
     def _hermes_tool_results(self, results: Iterable[str]) -> list[int]:
@@ -197,6 +275,8 @@ class PromptBuilder:
 
     def tool_results(self, prefix: Sequence[int], results: Iterable[str]) -> list[int]:
         """Render all results in the family's native tool-message form."""
+        if self.bonsai:
+            return self._tokenize_spans(bonsai_prompt.tool_result_spans(list(results)))
         if self.family == "hermes":
             return self._hermes_tool_results(results)
         if self.family == "qwen" and self.engine.info.is_qwen4_35b:
@@ -208,4 +288,6 @@ class PromptBuilder:
 
     def append_assistant_end(self) -> list[int]:
         """Return the family EOS delta (empty for GLM) through the worker."""
+        if self.bonsai:
+            return self._tokenize_spans([("<|im_end|>", True), ("\n", True)])
         return [] if self.family == "glm" else [self.engine._eos()]
