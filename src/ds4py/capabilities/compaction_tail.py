@@ -32,7 +32,7 @@ class CompactionTail:
     system_end_tokens: int
     retained: TranscriptReplacement
     binder_messages: tuple[ModelMessage, ...]
-    """Wire forms aligned with messages; their hashes match the retained native segments."""
+    """Wire forms aligned with messages and retained hashes for a committable tail."""
 
     @property
     def messages(self) -> tuple[ModelMessage, ...]:
@@ -157,15 +157,13 @@ def _materialize_retained_instructions(
         saved_matches_projection = record.content_hash == full_hash
         if not saved_matches_projection:
             saved_matches_projection = record.content_hash == _legacy_content_hash(full_wire)
-        # The bound hash must describe the tokens that remain after the cut.
-        metadata_changed = not (saved_matches_projection or legacy_valid)
-        if projection_changed or metadata_changed:
-            binder_messages[index] = tail_wire
-            changed.append((record, tail_wire))
-        elif legacy_valid:
-            binder_messages[index] = message
-        else:
-            binder_messages[index] = full_wire
+        # Keep existing tokens only when their projection and saved hash survive the cut.
+        keep_existing = not projection_changed and (legacy_valid or saved_matches_projection)
+        if keep_existing:
+            binder_messages[index] = message if legacy_valid else full_wire
+            continue
+        binder_messages[index] = tail_wire
+        changed.append((record, tail_wire))
 
     # Later ranges keep their original coordinates while earlier ranges are replaced.
     for record, wire in sorted(changed, key=lambda item: item[0].start, reverse=True):
