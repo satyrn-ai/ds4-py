@@ -720,6 +720,22 @@ def test_merged_nudges_after_instruction_baseline_recover_for_compaction(source_
         )
 
 
+def test_reconcile_requests_skips_recovery_for_new_unkeyed_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ds4py.binding_reconciliation as reconciliation
+
+    bound = ModelRequest([UserPromptPart("old")], metadata={"ds4.key": "bound"})
+    candidate = ModelRequest([UserPromptPart("old")], metadata={"ds4.key": "bound"})
+    pending = ModelRequest([UserPromptPart("new")])
+    records = [BoundMessage("bound", "hash-bound", 0, 1)]
+
+    def unexpected_projection(messages: object) -> object:
+        raise AssertionError("whole-history recovery is unnecessary when every bound key is claimed")
+
+    monkeypatch.setattr(reconciliation, "_recovery_projections", unexpected_projection)
+
+    assert reconciliation.reconcile_requests([bound], records, [candidate, pending]) == [candidate, pending]
+
+
 def test_reconcile_requests_recovers_keyed_candidate_with_unbound_key() -> None:
     from ds4py.binding_reconciliation import reconcile_requests
 

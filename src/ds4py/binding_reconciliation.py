@@ -193,7 +193,11 @@ def reconcile_requests(
         if record.key not in candidate_keys and isinstance(bound, ModelRequest)
     )
     needs_merge = bool(missing_keys)
-    needs_unkeyed = assign_keys and any(not (message.metadata or {}).get(DS4_KEY) for message in reconciled)
+    needs_unkeyed = (
+        assign_keys
+        and any(not (message.metadata or {}).get(DS4_KEY) for message in reconciled)
+        and any(record.key not in candidate_keys for record in records)
+    )
     bound_projections = _recovery_projections(bound_messages) if needs_merge or needs_unkeyed else []
     candidate_projections = _recovery_projections(reconciled) if needs_merge or needs_unkeyed else []
     bound_hashes = _projection_hashes(bound_projections) if needs_unkeyed else []
