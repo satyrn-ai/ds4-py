@@ -101,7 +101,9 @@ The runtime writes compact `request_evidence`, `response_evidence`,
 `context_selection`, and `context_policy_effective` session events. They record
 the ordered tool definitions, prompt shape, response reasoning and text sizes,
 context view changes, and effective context limits without storing full
-payload text.
+payload text. A deferred capability tool is included once `load_capability`
+reveals it; the binder accepts and ignores Pydantic AI's
+`ToolAvailabilityDeltaPart` control record without rendering it as model text.
 
 ## Store and restore sessions
 

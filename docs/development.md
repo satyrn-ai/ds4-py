@@ -389,10 +389,12 @@ keeps the engine capacity measurement independent from rolling-window policy.
 
 The historical experimental configuration is a 48,000-token trigger and a
 30,000-token retained target with a 61,440-token engine capacity. The policy
-emits `context_policy_effective` with the requested and effective trigger,
-target, capacity, and reserve values. Each selected request emits
-`context_selection` with its input tokens and view sizes. On/off commands never
-resize a live session. The raw engine CLI does not have these agent flags.
+emits `context_policy_effective` on the first `run_start` of each
+`AgentRuntime` with the requested and effective trigger, target, capacity, live
+enabled state, and reserve values. Each selected request emits
+`context_selection` with the same effective trigger limit, input tokens, and
+view sizes. On/off commands never resize a live session. The raw engine CLI
+does not have these agent flags.
 
 Programmatic composition uses `ContextComposition.rolling(...)`. A programmatic
 caller must allocate a suitably sized native `Session` itself. The shared CLI
