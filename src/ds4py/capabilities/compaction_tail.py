@@ -154,8 +154,11 @@ def _materialize_retained_instructions(
         legacy_hash = _legacy_content_hash(message)
         legacy_valid = record.content_hash == legacy_hash
         projection_changed = full_hash != tail_hash
+        saved_matches_projection = record.content_hash == full_hash
+        if not saved_matches_projection:
+            saved_matches_projection = record.content_hash == _legacy_content_hash(full_wire)
         # The bound hash must describe the tokens that remain after the cut.
-        metadata_changed = record.content_hash not in (full_hash, _legacy_content_hash(full_wire)) and not legacy_valid
+        metadata_changed = not (saved_matches_projection or legacy_valid)
         if projection_changed or metadata_changed:
             binder_messages[index] = tail_wire
             changed.append((record, tail_wire))
