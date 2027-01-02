@@ -39,20 +39,36 @@ def _prepare_canonical_publication(
     prepared = prepare_provenance(messages.bound, replacement.segments, loaded=loaded)
     if all(bound is canonical for bound, canonical in zip(messages.bound, messages.canonical, strict=True)):
         return prepared, replacement
-    canonical_hashes = {
-        key: (_content_hash(message), _legacy_content_hash(message))
+    canonical_identities = {
+        key: (message, _content_hash(message))
         for message in messages.canonical
         if isinstance(key := (message.metadata or {}).get(DS4_KEY), str)
     }
+    legacy_hashes: dict[str, str] = {}
     segments = []
     for segment in replacement.segments:
         key = segment.meta.get("key")
-        hashes = canonical_hashes.get(key) if isinstance(key, str) else None
-        if hashes is None or segment.meta.get("content_hash") in hashes:
+        if not isinstance(key, str):
+            segments.append(segment)
+            continue
+        identity = canonical_identities.get(key)
+        if identity is None:
+            segments.append(segment)
+            continue
+        message, current_hash = identity
+        saved_hash = segment.meta.get("content_hash")
+        if saved_hash == current_hash:
+            segments.append(segment)
+            continue
+        legacy_hash = legacy_hashes.get(key)
+        if legacy_hash is None:
+            legacy_hash = _legacy_content_hash(message)
+            legacy_hashes[key] = legacy_hash
+        if saved_hash == legacy_hash:
             segments.append(segment)
             continue
         metadata = dict(segment.meta)
-        metadata["content_hash"] = hashes[0]
+        metadata["content_hash"] = current_hash
         segments.append(replace(segment, meta=MappingProxyType(metadata)))
     published = TranscriptReplacement(replacement.tokens, tuple(segments))
     return prepare_provenance(messages.canonical, published.segments, loaded=loaded), published
