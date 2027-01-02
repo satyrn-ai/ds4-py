@@ -118,6 +118,15 @@ Mellum uses the Hermes tool-call format.
 
 `make_parser` selects a parser from the native `EngineInfo` fields. It checks `is_mellum` before `is_qwen4`, because Mellum also reports `is_qwen4`. To add a format, add its parser beside the others and select it in `make_parser`. Implement its tool prompt and history rendering, and add fixtures from the reference implementation.
 
+## Model identity contract
+
+Native variant values are Qwen4-35B 7, Qwen3.5 8, Bonsai 2.5 9, Mellum 10, and Bonsai 2 9B 11. `NativeEngine` resolves identity from `model_id`, the optional `ds4_engine_model_variant` binding, and the optional positive `ds4_engine_is_mellum` predicate:
+
+- Positive Mellum identity selects Mellum even when a stale variant table reports 7, 8, or 9. A positive Mellum identity with Bonsai 2 9B variant or model id 11 is contradictory and raises `AbiMismatch` before generation.
+- Variant 11 resolves Bonsai 2 9B. Variant 10 with negative or absent Mellum identity resolves historical Bonsai 2 9B. Variant 10 with positive Mellum identity resolves Mellum.
+- When the variant binding is absent, a known `model_id` variant resolves the same identities. Older Qwen libraries outside the known variants keep the legacy Qwen fallback in the host.
+- When both `model_id` and the variant binding are present, they must agree; disagreement raises `AbiMismatch` before generation.
+
 ## Context compaction
 
 The default agent registers `LLMCompaction` as its automatic context owner.
