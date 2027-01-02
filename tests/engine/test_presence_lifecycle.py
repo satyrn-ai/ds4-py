@@ -13,7 +13,7 @@ import pytest
 
 import ds4py
 from ds4py._native.fake import FakeNative, reply
-from ds4py._native.protocol import EngineInfo
+from ds4py._native.protocol import EngineInfo, StopClass
 from ds4py.engine.decode import GenerateJob, generate
 from ds4py.engine.events import Stopped
 from ds4py.engine.sampling import Rng, SamplingPolicy
@@ -31,6 +31,12 @@ class PresenceEngine:
 
     def is_stop(self, token: int) -> bool:
         return token == 0
+
+    def stop_class(self, token: int) -> StopClass:
+        return StopClass.EOS if token == 0 else StopClass.NONE
+
+    def is_thinking_control(self, token: int) -> bool:
+        return False
 
     def token_text(self, token: int) -> bytes:
         return b"x"
