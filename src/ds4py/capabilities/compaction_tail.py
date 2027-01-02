@@ -6,9 +6,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart
 
-from ds4py._pydantic_ai_compat import is_framework_feedback, is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import instruction_state_wire_messages, is_framework_feedback, is_legacy_retry_prompt
+from ds4py.binding_provenance import _content_hash, _legacy_content_hash
 from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_KEY
@@ -30,9 +31,12 @@ class CompactionTail:
     bottom_tokens: int
     system_end_tokens: int
     retained: TranscriptReplacement
+    binder_messages: tuple[ModelMessage, ...]
+    """Wire forms aligned with messages and retained hashes for a committable tail."""
 
     @property
     def messages(self) -> tuple[ModelMessage, ...]:
+        """Canonical retained history published to the caller."""
         return self.snapshot[self.cut_messages :]
 
 
@@ -115,11 +119,68 @@ def _exchange_start(messages: Sequence[ModelMessage], cut: int) -> int:
         cut = start
 
 
+def _materialize_retained_instructions(
+    binder: MessageBinder,
+    messages: Sequence[ModelMessage],
+    records: Sequence[BoundMessage],
+    replacement: TranscriptReplacement,
+    cut_messages: int,
+) -> tuple[list[ModelMessage], TranscriptReplacement]:
+    """Render retained requests whose wire projection changes when the prefix is cut."""
+    if cut_messages == 0:
+        return list(messages), replacement
+    before = instruction_state_wire_messages(messages)
+    after = instruction_state_wire_messages(messages[cut_messages:])
+    binder_messages = list(after)
+    records_by_key = {record.key: record for record in records}
+    changed: list[tuple[BoundMessage, ModelRequest]] = []
+    for index, (message, full_wire, tail_wire) in enumerate(
+        zip(messages[cut_messages:], before[cut_messages:], after, strict=True)
+    ):
+        key = (message.metadata or {}).get(DS4_KEY)
+        record = records_by_key.get(key) if isinstance(key, str) else None
+        if (
+            not (
+                isinstance(message, ModelRequest)
+                and isinstance(full_wire, ModelRequest)
+                and isinstance(tail_wire, ModelRequest)
+            )
+            or record is None
+        ):
+            binder_messages[index] = message
+            continue
+        full_hash = _content_hash(full_wire)
+        tail_hash = _content_hash(tail_wire)
+        legacy_hash = _legacy_content_hash(message)
+        legacy_valid = record.content_hash == legacy_hash
+        projection_changed = full_hash != tail_hash
+        saved_matches_projection = record.content_hash == full_hash
+        if not saved_matches_projection:
+            saved_matches_projection = record.content_hash == _legacy_content_hash(full_wire)
+        # Keep existing tokens only when their projection and saved hash survive the cut.
+        keep_existing = not projection_changed and (legacy_valid or saved_matches_projection)
+        if keep_existing:
+            binder_messages[index] = message if legacy_valid else full_wire
+            continue
+        binder_messages[index] = tail_wire
+        changed.append((record, tail_wire))
+
+    # Later ranges keep their original coordinates while earlier ranges are replaced.
+    for record, wire in sorted(changed, key=lambda item: item[0].start, reverse=True):
+        prefix = replacement.slice(0, record.start)
+        rendered = binder.render_request(wire, prefix=prefix).slice(record.start)
+        replacement = TranscriptReplacement.concat(
+            replacement.slice(0, record.start), rendered, replacement.slice(record.end)
+        )
+    return binder_messages, replacement
+
+
 def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> CompactionTail:
     """Plan without changing messages, provenance, or native state.
 
-    Adoption on copies recovers keys lost by processed harness requests. Tokens
-    are always sliced from the real transcript, never re-rendered from text.
+    Adoption on copies recovers keys lost by processed harness requests. Unchanged
+    tokens come from the real transcript; retained instruction changes are rendered
+    again when their earlier context is compacted away.
     """
     snapshot = binder.adopt(deepcopy(messages), publish=False)
     records = binder.records()
@@ -151,10 +212,18 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
     )
     starts = {record.key: record.start for record in records}
     bottom = _note_start(_bottom_tokens(snapshot, cut, starts, open_start, len(tokens)), segments)
+    replacement = TranscriptReplacement(tokens, segments)
+    if bottom <= system_end:
+        return CompactionTail(
+            tuple(snapshot), cut, bottom, system_end, replacement.slice(bottom), tuple(snapshot[cut:])
+        )
+    binder_messages, replacement = _materialize_retained_instructions(binder, snapshot, records, replacement, cut)
+    retained = replacement.slice(bottom)
     return CompactionTail(
         tuple(snapshot),
         cut,
         bottom,
         system_end,
-        TranscriptReplacement(tokens, segments).slice(bottom),
+        retained,
+        tuple(binder_messages),
     )
