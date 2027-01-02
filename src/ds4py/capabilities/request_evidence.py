@@ -11,7 +11,7 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter, TextPart, ThinkingPar
 
 if TYPE_CHECKING:
     from pydantic_ai.messages import ModelResponse
-    from pydantic_ai.models import ModelRequestContext
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
     from pydantic_ai.tools import RunContext
 
     from ds4py.engine.session import Session
@@ -55,6 +55,23 @@ class RequestEvidence(AbstractCapability[object]):
     def __init__(self, session: Session) -> None:
         self._session = session
 
+    @staticmethod
+    def _declared_tool_defs(params: ModelRequestParameters) -> list[object]:
+        if params.tool_visibility is not None:
+            return [
+                definition
+                for definition in [*params.function_tools, *params.output_tools]
+                if params.visibility_of(definition.name) not in ("withheld", "via_history")
+            ]
+        return [
+            *(
+                definition
+                for definition in params.function_tools
+                if not definition.defer_loading or definition.name in params.revealed_tool_names
+            ),
+            *params.output_tools,
+        ]
+
     @override
     async def before_model_request(
         self,
@@ -62,7 +79,7 @@ class RequestEvidence(AbstractCapability[object]):
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
         params = request_context.model_request_parameters
-        tool_defs = list(params.declared_tool_defs.values())
+        tool_defs = self._declared_tool_defs(params)
         messages = request_context.messages
         encoded = bytes(ModelMessagesTypeAdapter.dump_json(messages))
         transcript = getattr(self._session, "transcript", None)

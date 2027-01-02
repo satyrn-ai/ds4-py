@@ -106,7 +106,7 @@ def test_rolling_request_emits_context_selection_for_each_request(tmp_path: Path
         runtime = AgentRuntime(
             make_model(engine),
             project_dir(tmp_path),
-            context=ContextComposition.rolling(token_budget=30_000, trim_to=22_000),
+            context=ContextComposition.rolling(token_budget=48_000, trim_to=30_000),
         )
         record_path = runtime.store.session_dir(runtime.session_id) / "events.jsonl"
 
@@ -116,14 +116,67 @@ def test_rolling_request_emits_context_selection_for_each_request(tmp_path: Path
             await runtime.close()
 
         asyncio.run(scenario())
-        events = [event for event in _events(record_path) if event["kind"] == "context_selection"]
-    assert len(events) == 2
-    for event in events:
+        all_events = _events(record_path)
+    selections = [event for event in all_events if event["kind"] == "context_selection"]
+    policies = [event for event in all_events if event["kind"] == "context_policy_effective"]
+    assert len(selections) == 2
+    assert len(policies) == 1
+    policy = policies[0]["payload"]
+    assert policy["engine_capacity_tokens"] == 65_536
+    assert policy["effective_trigger_tokens"] == 48_000
+    assert policy["effective_target_tokens"] == 30_000
+    for event in selections:
         payload = event["payload"]
         assert payload["strategy"] == "rolling"
-        assert payload["engine_capacity_tokens"] == 65_536
-        assert payload["effective_trigger_tokens"] == 30_000
-        assert payload["effective_target_tokens"] == 22_000
+        assert payload["engine_capacity_tokens"] == policy["engine_capacity_tokens"]
+        assert payload["effective_trigger_tokens"] == policy["effective_trigger_tokens"]
+        assert payload["effective_target_tokens"] == policy["effective_target_tokens"]
         assert isinstance(payload["input_tokens"], int)
         assert isinstance(payload["view_message_count"], int)
         assert isinstance(payload["canonical_message_count"], int)
+
+
+def test_rolling_effective_configuration_reports_live_enabled_settings() -> None:
+    from test_context_strategy import fake_engine as strategy_engine
+    from test_context_strategy import make_model
+
+    from ds4py.capabilities.compaction import LLMCompaction
+
+    with strategy_engine() as engine:
+        model = make_model(engine.session())
+        owner = RollingWindow(
+            model.binder,
+            disabled_owner=LLMCompaction(model.binder),
+            token_budget=48_000,
+            trim_to=30_000,
+        )
+        assert owner.effective_configuration(61_440)["enabled"] is True
+        assert owner.command("off") == "paging off"
+        effective = owner.effective_configuration(61_440)
+
+    assert effective["enabled"] is False
+
+
+def test_rolling_request_selection_uses_the_policy_effective_trigger_limit(
+    tmp_path: Path,
+) -> None:
+    with fake_engine(script=scripted_rounds("answer"), ctx=61_440) as engine:
+        runtime = AgentRuntime(
+            make_model(engine),
+            project_dir(tmp_path),
+            context=ContextComposition.rolling(token_budget=100_000, trim_to=50_000),
+        )
+        record_path = runtime.store.session_dir(runtime.session_id) / "events.jsonl"
+
+        async def scenario() -> None:
+            await runtime.run("hello")
+            await runtime.close()
+
+        asyncio.run(scenario())
+        events = _events(record_path)
+    policy = next(event["payload"] for event in events if event["kind"] == "context_policy_effective")
+    selection = next(event["payload"] for event in events if event["kind"] == "context_selection")
+    assert policy["engine_capacity_tokens"] == 61_440
+    assert policy["effective_trigger_tokens"] == 61_440 - RESPONSE_RESERVE
+    assert selection["effective_trigger_tokens"] == policy["effective_trigger_tokens"]
+    assert selection["effective_target_tokens"] == policy["effective_target_tokens"]

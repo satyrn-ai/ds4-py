@@ -820,3 +820,30 @@ def test_canonicalize_does_not_discard_changed_framework_parts() -> None:
         changed = ModelRequest([*first.parts, *second.parts, InstructionBaselinePart(instructions=[])])
         view: list[ModelMessage] = [changed]
         assert binder.canonicalize(view) is view
+
+
+def test_tool_availability_delta_is_accepted_projected_and_not_rendered() -> None:
+    from pydantic_ai.messages import ToolAvailabilityDeltaPart
+
+    from ds4py.binding_provenance import message_content_hash, validate_messages
+
+    base = ModelRequest([ToolReturnPart("load_capability", {"message": "loaded"}, tool_call_id="call-1")])
+    with_delta = ModelRequest(
+        [
+            *base.parts,
+            ToolAvailabilityDeltaPart(tools_added=["journey_marker"], tool_call_id="call-1"),
+        ]
+    )
+
+    validate_messages([with_delta])
+    assert message_content_hash(base) == message_content_hash(with_delta)
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        change = binder.prepare([user("hi"), with_delta], tools=[tool()], instructions="rules")
+
+        assert change.kind == "append"
+        rendered = decode(engine, session.transcript.tokens)
+        assert "loaded" in rendered
+        assert "journey_marker" not in rendered

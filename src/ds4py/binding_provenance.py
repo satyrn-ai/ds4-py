@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
     SystemPromptPart,
     TextPart,
     ThinkingPart,
+    ToolAvailabilityDeltaPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -236,7 +237,9 @@ def _projection(
     legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
     for index, part in enumerate(dumped["parts"]):
         original = message.parts[index]
-        if is_framework_added_part(original) or isinstance(original, CapabilityLoadDeltaPart):
+        if is_framework_added_part(original) or isinstance(
+            original, (CapabilityLoadDeltaPart, ToolAvailabilityDeltaPart)
+        ):
             continue
         kind = part["part_kind"]
         if isinstance(original, CompactionPart):
@@ -399,6 +402,7 @@ def _validate(messages: Sequence[ModelMessage]) -> None:
                     part,
                     (
                         CapabilityLoadDeltaPart,
+                        ToolAvailabilityDeltaPart,
                         SystemPromptPart,
                         CompactionPart,
                         InstructionPart,

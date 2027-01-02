@@ -19,6 +19,7 @@ from pydantic_ai.messages import (
     TextContent,
     TextPart,
     ThinkingPart,
+    ToolAvailabilityDeltaPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -266,7 +267,7 @@ class MessageRenderer:
         index = 0
         while index < len(parts):
             part = parts[index]
-            if is_framework_added_part(part) or isinstance(part, CapabilityLoadDeltaPart):
+            if is_framework_added_part(part) or isinstance(part, (CapabilityLoadDeltaPart, ToolAvailabilityDeltaPart)):
                 index += 1
                 continue
             if isinstance(

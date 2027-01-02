@@ -113,7 +113,7 @@ class RollingWindow(ContextStrategy):
         """Return configured and effective rolling limits beside engine capacity."""
         from ds4py.binding import RESPONSE_RESERVE  # noqa: PLC0415 - Avoid the binding import cycle.
 
-        settings = self._base_settings
+        settings = self._state.settings
         limits = resolve_token_limits(settings, model_context)
         return {
             "strategy": "rolling",
@@ -353,13 +353,14 @@ class RollingWindow(ContextStrategy):
         state.request_input_tokens = tokens
         emit = getattr(self.binder.session, "emit", None)
         if callable(emit):
+            limits = resolve_token_limits(state.settings, self.binder.session.engine.config.ctx)
             emit(
                 "context_selection",
                 strategy="rolling",
                 run_id=getattr(ctx, "run_id", None),
                 step_index=getattr(ctx, "run_step", None),
                 engine_capacity_tokens=self.binder.session.engine.config.ctx,
-                effective_trigger_tokens=selected.effective_budget,
+                effective_trigger_tokens=limits.request_limit,
                 effective_target_tokens=selected.effective_target,
                 input_tokens=tokens,
                 mode=selected.mode,
