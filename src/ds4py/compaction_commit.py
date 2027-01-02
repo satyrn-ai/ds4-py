@@ -36,7 +36,9 @@ def _prepare_canonical_publication(
 ) -> tuple[PreparedProvenance, TranscriptReplacement]:
     """Validate wire tokens, then prepare matching canonical records and segment hashes."""
     loaded = len(replacement.tokens)
-    prepare_provenance(messages.bound, replacement.segments, loaded=loaded)
+    prepared = prepare_provenance(messages.bound, replacement.segments, loaded=loaded)
+    if all(bound is canonical for bound, canonical in zip(messages.bound, messages.canonical, strict=True)):
+        return prepared, replacement
     canonical_hashes = {
         key: (_content_hash(message), _legacy_content_hash(message))
         for message in messages.canonical

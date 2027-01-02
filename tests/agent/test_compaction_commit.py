@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from copy import deepcopy
 from typing import Any, override
 
 import pytest
@@ -117,7 +118,7 @@ def test_commit_prepares_before_native_replacement(monkeypatch: pytest.MonkeyPat
             commit_compaction(
                 binder,
                 messages,
-                CompactionMessages(bound=compacted_messages, canonical=compacted_messages),
+                CompactionMessages(bound=compacted_messages, canonical=deepcopy(compacted_messages)),
                 replacement,
             )
         )
@@ -150,7 +151,7 @@ def test_native_failure_needs_no_rollback() -> None:
                 commit_compaction(
                     binder,
                     messages,
-                    CompactionMessages(bound=compacted_messages, canonical=compacted_messages),
+                    CompactionMessages(bound=compacted_messages, canonical=deepcopy(compacted_messages)),
                     replacement,
                 )
             )
