@@ -95,6 +95,7 @@ def _assert_instruction_form_compacts(
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
         assert result.dropped >= 2
+        binder.validate_restore(canonical, binder.export_segments())
         retained = canonical[-1]
         assert isinstance(retained, ModelRequest)
         assert any(isinstance(part, InstructionDeltaPart) for part in retained.parts)

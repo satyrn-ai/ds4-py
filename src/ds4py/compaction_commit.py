@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ds4py.async_session import run_session_operation
-from ds4py.binding_provenance import prepare_provenance
+from ds4py.binding_provenance import _content_hash, _legacy_content_hash, prepare_provenance
+from ds4py.engine.transcript import TranscriptReplacement
+from ds4py.message_metadata import DS4_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -14,9 +17,9 @@ if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage
 
     from ds4py.binding import MessageBinder
+    from ds4py.binding_provenance import PreparedProvenance
     from ds4py.engine.plan import Plan
     from ds4py.engine.reserve import ReserveOperations
-    from ds4py.engine.transcript import TranscriptReplacement
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,32 @@ class CompactionMessages:
 
     bound: Sequence[ModelMessage]
     canonical: Sequence[ModelMessage]
+
+
+def _prepare_canonical_publication(
+    messages: CompactionMessages,
+    replacement: TranscriptReplacement,
+) -> tuple[PreparedProvenance, TranscriptReplacement]:
+    """Validate wire tokens, then prepare matching canonical records and segment hashes."""
+    loaded = len(replacement.tokens)
+    prepare_provenance(messages.bound, replacement.segments, loaded=loaded)
+    canonical_hashes = {
+        key: (_content_hash(message), _legacy_content_hash(message))
+        for message in messages.canonical
+        if isinstance(key := (message.metadata or {}).get(DS4_KEY), str)
+    }
+    segments = []
+    for segment in replacement.segments:
+        key = segment.meta.get("key")
+        hashes = canonical_hashes.get(key) if isinstance(key, str) else None
+        if hashes is None or segment.meta.get("content_hash") in hashes:
+            segments.append(segment)
+            continue
+        metadata = dict(segment.meta)
+        metadata["content_hash"] = hashes[0]
+        segments.append(replace(segment, meta=MappingProxyType(metadata)))
+    published = TranscriptReplacement(replacement.tokens, tuple(segments))
+    return prepare_provenance(messages.canonical, published.segments, loaded=loaded), published
 
 
 async def commit_compaction(
@@ -42,11 +71,7 @@ async def commit_compaction(
     binder's records nor ``messages`` have changed. The remaining steps assign
     the already prepared values.
     """
-    prepared = prepare_provenance(
-        compacted_messages.bound,
-        replacement.segments,
-        loaded=len(replacement.tokens),
-    )
+    prepared, replacement = _prepare_canonical_publication(compacted_messages, replacement)
     plan: Plan | None = None
     # Validate the strict owner on its loop, not inside an inherited executor.
     authority = operations.issue_authority("replacement") if operations is not None else None

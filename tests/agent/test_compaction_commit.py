@@ -122,9 +122,9 @@ def test_commit_prepares_before_native_replacement(monkeypatch: pytest.MonkeyPat
             )
         )
 
-        assert calls == ["prepare", "replace", "apply_compaction", "messages"]
-        assert threads[0] == threads[2] == threading.get_ident()
-        assert threads[1] != threading.get_ident()
+        assert calls == ["prepare", "prepare", "replace", "apply_compaction", "messages"]
+        assert threads[0] == threads[1] == threads[3] == threading.get_ident()
+        assert threads[2] != threading.get_ident()
         assert plan.reused + plan.to_prefill == len(replacement.tokens)
         assert messages == compacted_messages
         assert session.transcript.tokens == replacement.tokens
