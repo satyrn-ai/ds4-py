@@ -25,7 +25,12 @@ from ds4py.context_paging.selection import (
     SelectionState,
     select_view,
 )
-from ds4py.context_paging.settings import DEFAULT_TOKEN_BUDGET, RollingWindowSettings, default_trim_to
+from ds4py.context_paging.settings import (
+    DEFAULT_TOKEN_BUDGET,
+    RollingWindowSettings,
+    default_trim_to,
+    resolve_token_limits,
+)
 from ds4py.context_paging.stats import RollingWindowStatisticsState
 from ds4py.context_paging.tools import create_context_paging_toolset
 from ds4py.errors import ContextExhausted, ContextSelectionError
@@ -102,6 +107,29 @@ class RollingWindow(ContextStrategy):
     @override
     def enabled(self) -> bool:
         return self._state.settings.enabled
+
+    @override
+    def effective_configuration(self, model_context: int) -> dict[str, object]:
+        """Return configured and effective rolling limits beside engine capacity."""
+        from ds4py.binding import RESPONSE_RESERVE  # noqa: PLC0415 - Avoid the binding import cycle.
+
+        settings = self._base_settings
+        limits = resolve_token_limits(settings, model_context)
+        return {
+            "strategy": "rolling",
+            "enabled": settings.enabled,
+            "engine_capacity_tokens": model_context,
+            "output_reserve_tokens": RESPONSE_RESERVE,
+            "request_limit_tokens": limits.request_limit,
+            "model_request_limit_tokens": limits.model_request_limit,
+            "requested_trigger_tokens": settings.token_budget,
+            "requested_target_tokens": settings.trim_to,
+            "effective_trigger_tokens": limits.request_limit,
+            "effective_budget_tokens": limits.budget_tokens,
+            "effective_target_tokens": limits.trim_to_tokens,
+            "trim_to_explicit": settings.trim_to_explicit,
+            "explicit_target_at_budget": limits.explicit_target_at_budget,
+        }
 
     @property
     @override
@@ -323,6 +351,22 @@ class RollingWindow(ContextStrategy):
         state.selection = selected.state
         state.request_view = selected.candidate_messages
         state.request_input_tokens = tokens
+        emit = getattr(self.binder.session, "emit", None)
+        if callable(emit):
+            emit(
+                "context_selection",
+                strategy="rolling",
+                run_id=getattr(ctx, "run_id", None),
+                step_index=getattr(ctx, "run_step", None),
+                engine_capacity_tokens=self.binder.session.engine.config.ctx,
+                effective_trigger_tokens=selected.effective_budget,
+                effective_target_tokens=selected.effective_target,
+                input_tokens=tokens,
+                mode=selected.mode,
+                canonical_message_count=len(ctx.messages),
+                view_message_count=len(selected.candidate_messages),
+                notice=selected.notice is not None,
+            )
         return request_context
 
     def _select_with_tool_fallback(

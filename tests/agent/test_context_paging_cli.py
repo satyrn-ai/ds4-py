@@ -32,15 +32,21 @@ class RecordingExtension(DefaultAgentExtension):
         return ConfiguredSession(engine.session(), SamplingPolicy(seed=1), engine.close)
 
 
-def test_rolling_preflight_reserves_budget_while_compaction_keeps_ctx(tmp_path: Path) -> None:
+def test_rolling_preflight_keeps_engine_ctx_separate_from_rolling_window(tmp_path: Path) -> None:
     rolling = RecordingExtension()
     args = agent_cli.parser(rolling).parse_args(
         ["--context-strategy", "rolling", "--context-token-budget", "4000", "--ctx", "10000"]
     )
     with agent_cli.open_runtime(args, tmp_path, extension=rolling) as runtime:
         assert rolling.options is not None
-        assert rolling.options.ctx == 4000
-        assert isinstance(runtime.model.context_owner, RollingWindow)
+        assert rolling.options.ctx == 10000
+        owner = runtime.model.context_owner
+        assert isinstance(owner, RollingWindow)
+        effective = owner.effective_configuration(10000)
+        assert effective["engine_capacity_tokens"] == 10000
+        assert effective["effective_trigger_tokens"] == 4000
+        assert isinstance(effective["output_reserve_tokens"], int)
+        assert effective["output_reserve_tokens"] >= 1
 
     compaction = RecordingExtension()
     args = agent_cli.parser(compaction).parse_args(["--ctx", "10000"])
@@ -75,7 +81,7 @@ def test_rolling_preflight_preserves_trim_provenance(
     assert len(warnings) == int(expected_explicit)
 
 
-def test_initially_disabled_rolling_still_reserves_the_smaller_window(
+def test_initially_disabled_rolling_still_reports_the_separate_rolling_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     extension = RecordingExtension()
@@ -83,14 +89,19 @@ def test_initially_disabled_rolling_still_reserves_the_smaller_window(
     store.mkdir()
     (store / "settings.json").write_text('{"contextPaging":{"enabled":false}}')
     monkeypatch.setenv("DS4PY_HOME", str(store))
-    args = agent_cli.parser(extension).parse_args(["--context-strategy", "rolling", "--context-token-budget", "5000"])
+    args = agent_cli.parser(extension).parse_args(
+        ["--context-strategy", "rolling", "--context-token-budget", "5000", "--ctx", "20000"]
+    )
 
     with agent_cli.open_runtime(args, tmp_path, extension=extension) as runtime:
         assert extension.options is not None
-        assert extension.options.ctx == 5000
+        assert extension.options.ctx == 20000
         owner = runtime.model.context_owner
         assert isinstance(owner, RollingWindow)
         assert not owner.enabled
+        effective = owner.effective_configuration(20000)
+        assert effective["engine_capacity_tokens"] == 20000
+        assert effective["effective_trigger_tokens"] == 5000
 
 
 def test_bad_settings_abort_before_engine_or_event_bus_construction(

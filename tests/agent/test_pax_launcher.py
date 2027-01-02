@@ -256,7 +256,70 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "system": "persistent rules",
         "store_root": str(home / "ds4-native"),
         "request_limit": 9,
+        "context_strategy": "compaction",
+        "context_token_budget": None,
+        "context_trim_to": None,
     }
+
+
+def test_pax_ui_forwards_rolling_context_strategy_and_window_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+
+    result = cli.main(
+        [
+            "--ui",
+            "pax",
+            "--non-interactive",
+            "--prompt",
+            "hello",
+            "--ctx",
+            "61440",
+            "--context-strategy",
+            "rolling",
+            "--context-token-budget",
+            "48000",
+            "--context-trim-to",
+            "30000",
+        ]
+    )
+
+    assert result == 0
+    assert json.loads((tmp_path / "argv.json").read_text())[-1] == "--prompt=hello"
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "ds4"]
+    assert plugin.settings["ctx"] == 61440
+    assert plugin.settings["context_strategy"] == "rolling"
+    assert plugin.settings["context_token_budget"] == 48000
+    assert plugin.settings["context_trim_to"] == 30000
+
+
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        (
+            ["--context-strategy", "compaction", "--context-token-budget", "5000"],
+            "require --context-strategy rolling",
+        ),
+        (
+            ["--context-strategy", "rolling", "--context-trim-to", "100"],
+            "--context-trim-to requires --context-token-budget",
+        ),
+    ],
+)
+def test_pax_ui_rejects_incomplete_rolling_options(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: list[str],
+    message: str,
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+
+    assert cli.main(["--ui", "pax", "--non-interactive", "--prompt", "hello", *option]) == 1
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "argv.json").exists()
 
 
 @pytest.mark.parametrize("prompt_file", [False, True])
@@ -436,9 +499,6 @@ def test_run_pax_prompt_runs_the_pax_cli_in_this_process(monkeypatch: pytest.Mon
         ["--prefix-file", "prefix.txt"],
         ["--trust-project-settings"],
         ["--ssd-streaming", "--ssd-streaming-cache-bytes", "6442450944"],
-        ["--context-strategy", "rolling"],
-        ["--context-token-budget", "5000"],
-        ["--context-trim-to", "100"],
     ],
 )
 def test_pax_ui_rejects_stock_only_options(

@@ -125,6 +125,22 @@ class ContextStrategy(AbstractCapability, ABC):
         """Resolve owner settings after the runtime and session event bus exist."""
         del project_dir, store_root, project_trusted
 
+    def effective_configuration(self, model_context: int) -> dict[str, object]:
+        """Return the requested and effective policy values for this owner."""
+        from ds4py.binding import RESPONSE_RESERVE  # noqa: PLC0415 - Avoid the binding import cycle.
+
+        return {
+            "strategy": "compaction",
+            "engine_capacity_tokens": model_context,
+            "output_reserve_tokens": RESPONSE_RESERVE,
+        }
+
+    def emit_effective_configuration(self, model_context: int) -> None:
+        """Publish the resolved policy once the runtime owns the session."""
+        emit = getattr(self.binder.session, "emit", None)
+        if callable(emit):
+            emit("context_policy_effective", **self.effective_configuration(model_context))
+
     def refresh(self) -> None:
         """Replay current owner status and warnings to a newly subscribed frontend."""
 

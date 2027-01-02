@@ -24,6 +24,7 @@ from ds4py.capabilities.context import ContextStrategy
 from ds4py.capabilities.file_system import DS4FileSystem
 from ds4py.capabilities.harness_events import HarnessEventBridge
 from ds4py.capabilities.pi_profile import PiProfile, resolve_tool_profile
+from ds4py.capabilities.request_evidence import RequestEvidence
 from ds4py.capabilities.run_record import DS4RunRecord
 from ds4py.capabilities.shell_jobs import DS4ShellJobs
 from ds4py.capabilities.system_notes import DS4SystemNotes
@@ -123,7 +124,7 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     recovery = ToolErrorRecovery()
     events = HarnessEventBridge(model.session)
     record = DS4RunRecord(model.session, Path(session_dir or project_dir) / "events.jsonl")
-    components.extend([recovery, events, record, Instrumentation(), notes, owner])
+    components.extend([recovery, events, record, Instrumentation(), notes, owner, RequestEvidence(model.session)])
     if interactive and tool_profile != "pi":
         components.append(AskUser(answerer=question_answerer))
 
@@ -133,6 +134,12 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     # (only the stock TUI renders it; --minimal loads no Pax observability plugin
     # to replace it). A new capability reaches Pax unless it is listed here.
     hosted_components = [item for item in components if not isinstance(item, STOCK_ONLY)]
+    if tool_profile == "native":
+        # Pax's coder plugin supplies the workspace file tools under their
+        # native names but names its shell `shell`. Expose the configured
+        # ds4 native shell as well so the explicit native allowlist can reach
+        # `run_command` without changing the stock component list.
+        hosted_components.append(Shell(tools=("run_command",)))
     options: AgentOptions = {
         "capabilities": components,
         "instructions": system if system is not None else default_instructions,

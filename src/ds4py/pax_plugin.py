@@ -7,7 +7,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from typing import TYPE_CHECKING, Literal, cast, override
 
 from pydantic import BaseModel, ConfigDict
 from pydantic_ai import UserError
@@ -74,6 +74,9 @@ class DS4Settings(BaseModel):
     system: str | None = None
     store_root: Path
     request_limit: int = 100
+    context_strategy: Literal["compaction", "rolling"] = "compaction"
+    context_token_budget: int | None = None
+    context_trim_to: int | None = None
 
 
 class _StaticInstructions(AbstractCapability[None]):
@@ -133,6 +136,23 @@ def _open_runtime(
 ) -> tuple[AgentRuntime, Callable[[], None], AgentExtension | None]:
     """Compose the native runtime and return its separate engine cleanup."""
     extension, extension_config = _downstream_extension(project_dir)
+    context = None
+    if settings.context_strategy == "rolling":
+        from ds4py.capabilities.context import ContextComposition  # noqa: PLC0415
+        from ds4py.context_paging.settings import resolve_settings  # noqa: PLC0415
+
+        rolling = resolve_settings(
+            project_dir=project_dir,
+            store_root=settings.store_root,
+            project_trusted=False,
+            token_budget=settings.context_token_budget,
+            trim_to=settings.context_trim_to,
+        )
+        context = ContextComposition.rolling(
+            enabled=rolling.enabled,
+            token_budget=rolling.token_budget,
+            trim_to=rolling.trim_to if rolling.trim_to_explicit else None,
+        )
     options = EngineOpenOptions(
         model=settings.model,
         ctx=settings.ctx,
@@ -158,6 +178,7 @@ def _open_runtime(
         system=settings.system,
         store=SessionStore(settings.store_root),
         request_limit=settings.request_limit,
+        context=context,
         extension=extension,
         extension_config=extension_config,
         before_identity_change=extension.before_identity_change if extension is not None else None,

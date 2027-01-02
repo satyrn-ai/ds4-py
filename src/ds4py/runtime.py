@@ -427,8 +427,31 @@ class AgentRuntime:
             context=context if context is not None else ContextComposition(),
             tool_profile=tool_profile,
         )
+        self._context_owner.initialize(
+            project_dir=self.project_dir,
+            store_root=self.store.root,
+            project_trusted=project_trusted,
+        )
         if capability_composer is not None:
+            previous_owner = self._context_owner
             self.components = capability_composer(model, self.project_dir, self.components)
+            if self._context_owner is not previous_owner:
+                self._context_owner.initialize(
+                    project_dir=self.project_dir,
+                    store_root=self.store.root,
+                    project_trusted=project_trusted,
+                )
+        policy_emitted = False
+
+        def emit_context_policy(_event: object) -> None:
+            nonlocal policy_emitted
+            if policy_emitted:
+                return
+            unsubscribe()
+            policy_emitted = True
+            self._context_owner.emit_effective_configuration(self._session.engine.config.ctx)
+
+        unsubscribe = self._session.on_event(emit_context_policy, kinds={"run_start"})
         self.components.agent = _RuntimeAgent(self.components.agent, self)
         self._agent = self.components.agent
         self._notes = next(
@@ -448,11 +471,6 @@ class AgentRuntime:
         self._session.on_event(
             self._on_engine_event,
             kinds={"Interrupted", "Stopped", "trace_error"},
-        )
-        self._context_owner.initialize(
-            project_dir=self.project_dir,
-            store_root=self.store.root,
-            project_trusted=project_trusted,
         )
 
     @property

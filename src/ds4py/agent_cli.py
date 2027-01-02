@@ -167,7 +167,7 @@ def open_runtime(
         )
     options = EngineOpenOptions(
         model=args.model,
-        ctx=args.ctx if rolling_settings is None else min(args.ctx, rolling_settings.token_budget),
+        ctx=args.ctx,
         backend=args.backend,
         think=think_mode(args),
         seed=args.seed,

@@ -75,6 +75,9 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         system=args.system,
         store_root=_store_root(home),
         request_limit=args.request_limit,
+        context_strategy=args.context_strategy,
+        context_token_budget=args.context_token_budget,
+        context_trim_to=args.context_trim_to,
     )
 
 
@@ -99,15 +102,19 @@ def _validate_options(args: argparse.Namespace) -> None:
     for name, option in (
         ("trace", "--trace"),
         ("prefix_file", "--prefix-file"),
-        ("context_token_budget", "--context-token-budget"),
-        ("context_trim_to", "--context-trim-to"),
     ):
         if getattr(args, name) is not None:
             raise Ds4pyError(f"{option} is not supported with --ui pax")
     if args.trust_project_settings:
         raise Ds4pyError("--trust-project-settings is not supported with --ui pax")
-    if args.context_strategy != "compaction":
-        raise Ds4pyError("--context-strategy rolling is not supported with --ui pax")
+    if args.context_trim_to is not None and args.context_token_budget is None:
+        raise Ds4pyError("--context-trim-to requires --context-token-budget with --ui pax")
+    if args.context_strategy == "compaction" and (
+        args.context_token_budget is not None or args.context_trim_to is not None
+    ):
+        raise Ds4pyError(
+            "--context-token-budget and --context-trim-to require --context-strategy rolling with --ui pax"
+        )
 
 
 _EXTENSION_REQUIREMENT = "Pax requires a top-level importable extension class with a no-argument constructor"

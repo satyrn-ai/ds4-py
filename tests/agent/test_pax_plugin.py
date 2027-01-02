@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic_ai import Agent, AgentRunResult
@@ -145,16 +145,21 @@ def test_hosted_capabilities_are_the_stock_list_without_stock_only_items(
     _loaded, runtime, _ = _load_plugin(session, host)
     try:
         stock = [type(item).__name__ for item in runtime.components.components]
-        hosted = [type(item).__name__ for item in runtime.components.hosted_components]
+        hosted_components = runtime.components.hosted_components
+        hosted = [type(item).__name__ for item in hosted_components]
         assert set(hosted) <= set(stock)
         assert set(stock) - set(hosted) == {
             "DS4FileSystem",
-            "Shell",
             "DS4ShellJobs",
             "Skills",
             "ToolOutputLimits",
             "Instrumentation",
         }
+        hosted_shell = cast(
+            "Any",
+            next(item for item in hosted_components if type(item).__name__ == "Shell"),
+        )
+        assert set(hosted_shell.get_toolset().tools) == {"run_command"}
     finally:
         asyncio.run(runtime.close())
         engine.close()
