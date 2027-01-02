@@ -70,6 +70,7 @@ def tool_definitions(registry_name: str) -> list[ToolDefinition]:
 def bonsai_info(*, think: int = ThinkMode.NONE) -> Any:
     info = replace(
         FakeNative()._info,
+        model_id=11,
         family="qwen",
         is_qwen4=True,
         is_qwen4_35b=False,

@@ -681,7 +681,7 @@ def test_open_engine_forwards_the_manifest_profile(
     assert seen == [profile]
 
 
-def test_extension_model_variant_identifies_bonsai2_9b(stub_engine: Any) -> None:
+def _probe_engine(stub_engine: Any) -> Any:
     import threading
 
     from ds4py._native.api import NativeEngine
@@ -692,37 +692,59 @@ def test_extension_model_variant_identifies_bonsai2_9b(stub_engine: Any) -> None
     probe._lib = lib
     probe.raw = int(engine.raw)
     probe._thread = threading.get_ident()
+    return probe, lib
+
+
+def test_bonsai2_9b_identity_covers_current_legacy_missing_and_contradictory_signals(stub_engine: Any) -> None:
+    probe, lib = _probe_engine(stub_engine)
     original_model_id = lib._functions["ds4_engine_model_id"]
-    lib._functions["ds4_engine_model_id"] = lambda _raw: 10
-    lib._functions["ds4_engine_model_variant"] = lambda _raw: 10
     try:
-        assert probe._read_info().is_bonsai2_9b is True
+        # Current Bonsai 2 9B: variant 11 with negative/absent Mellum identity.
+        lib._functions["ds4_engine_model_id"] = lambda _raw: 11
+        lib._functions["ds4_engine_model_variant"] = lambda _raw: 11
+        info = probe._read_info()
+        assert (info.is_bonsai2_9b, info.is_mellum, info.family) == (True, False, "glm")
+        # Historical Bonsai 2 9B: variant 10 with negative/absent Mellum identity.
+        lib._functions["ds4_engine_model_id"] = lambda _raw: 10
+        lib._functions["ds4_engine_model_variant"] = lambda _raw: 10
+        info = probe._read_info()
+        assert (info.is_bonsai2_9b, info.is_mellum) == (True, False)
+        # Positive Mellum identity keeps variant 10 as Mellum, not legacy Bonsai.
+        lib._functions["ds4_engine_is_mellum"] = lambda _raw: True
+        info = probe._read_info()
+        assert (info.is_bonsai2_9b, info.is_mellum, info.family) == (False, True, "hermes")
+        # Positive Mellum identity wins over a stale variant table.
+        lib._functions["ds4_engine_model_id"] = lambda _raw: 8
         lib._functions["ds4_engine_model_variant"] = lambda _raw: 8
-        with pytest.raises(AbiMismatch, match="reports 8"):
+        info = probe._read_info()
+        assert (info.is_bonsai2_9b, info.is_mellum) == (False, True)
+        # Contradictory Bonsai and Mellum identities fail before generation.
+        lib._functions["ds4_engine_model_id"] = lambda _raw: 11
+        lib._functions["ds4_engine_model_variant"] = lambda _raw: 11
+        with pytest.raises(AbiMismatch, match=r"Bonsai 2 9B.*Mellum"):
             probe._read_info()
-        del lib._functions["ds4_engine_model_variant"]
-        with pytest.raises(AbiMismatch, match="ds4_engine_model_variant is unavailable"):
-            probe._read_info()
+        # Missing variant binding still resolves from independently sufficient model_id.
+        lib._functions.pop("ds4_engine_model_variant")
+        lib._functions["ds4_engine_is_mellum"] = lambda _raw: False
+        assert probe._read_info().is_bonsai2_9b is True
+        lib._functions["ds4_engine_model_id"] = lambda _raw: 10
+        info = probe._read_info()
+        assert (info.is_bonsai2_9b, info.is_mellum) == (True, False)
+        lib._functions["ds4_engine_model_id"] = lambda _raw: 9
+        info = probe._read_info()
+        assert (info.is_bonsai2_9b, info.is_mellum) == (False, False)
     finally:
         lib._functions["ds4_engine_model_id"] = original_model_id
         lib._functions.pop("ds4_engine_model_variant", None)
+        lib._functions.pop("ds4_engine_is_mellum", None)
 
 
-def test_model_id_and_variant_must_agree_on_bonsai2_9b(stub_engine: Any) -> None:
-    import threading
-
-    from ds4py._native.api import NativeEngine
-
-    engine, _ = stub_engine
-    lib = engine._lib
-    probe = object.__new__(NativeEngine)
-    probe._lib = lib
-    probe.raw = int(engine.raw)
-    probe._thread = threading.get_ident()
+def test_model_id_and_variant_disagreement_fails_explicitly(stub_engine: Any) -> None:
+    probe, lib = _probe_engine(stub_engine)
     original_model_id = lib._functions["ds4_engine_model_id"]
     lib._functions["ds4_engine_model_variant"] = lambda _raw: 10
     try:
-        with pytest.raises(AbiMismatch, match="model id is 17"):
+        with pytest.raises(AbiMismatch, match="model id 17 contradicts model variant 10"):
             probe._read_info()
     finally:
         lib._functions["ds4_engine_model_id"] = original_model_id
@@ -730,16 +752,7 @@ def test_model_id_and_variant_must_agree_on_bonsai2_9b(stub_engine: Any) -> None
 
 
 def test_non_bonsai_families_do_not_require_the_variant_extension(stub_engine: Any) -> None:
-    import threading
-
-    from ds4py._native.api import NativeEngine
-
-    engine, _ = stub_engine
-    lib = engine._lib
-    probe = object.__new__(NativeEngine)
-    probe._lib = lib
-    probe.raw = int(engine.raw)
-    probe._thread = threading.get_ident()
+    probe, lib = _probe_engine(stub_engine)
     original_model_id = lib._functions["ds4_engine_model_id"]
     lib._functions.pop("ds4_engine_model_variant", None)
     try:

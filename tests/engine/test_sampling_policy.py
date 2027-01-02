@@ -23,6 +23,7 @@ from ds4py.engine.tool_syntax.qwen import Qwen
 BASE = FakeNative()._info
 BONSAI2_9B = replace(
     BASE,
+    model_id=11,
     family="qwen",
     is_qwen4=True,
     is_qwen4_35b=False,
@@ -36,7 +37,7 @@ BONSAI25 = replace(
     is_bonsai2_9b=False,
 )
 QWEN4_35B = replace(BASE, family="qwen", is_qwen4=True, is_qwen4_35b=True)
-MELLUM = replace(BASE, family="hermes", is_qwen4=True, is_mellum=True)
+MELLUM = replace(BASE, model_id=10, family="hermes", is_qwen4=True, is_mellum=True)
 GLM = replace(BASE, family="glm", is_glm_dsa=True)
 
 QWEN_CALL = "<tool_call><function=read><parameter=path>/tmp/x</parameter></function></tool_call>"

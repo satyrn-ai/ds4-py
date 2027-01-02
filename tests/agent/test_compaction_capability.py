@@ -134,7 +134,7 @@ async def _run_deferred_skill_agent(
         family="qwen",
         is_qwen4=True,
         is_bonsai2_9b=bonsai,
-        model_id=10 if bonsai else 0,
+        model_id=11 if bonsai else 0,
     )
     native = FakeNative(info=info, script=_deferred_skill_script(actions))
     with ds4py.open("f.gguf", ctx=20480, think=ThinkMode.NONE, native=native) as engine:

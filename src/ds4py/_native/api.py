@@ -25,6 +25,7 @@ from ._results import bool_result, int_result
 from .modelcheck import inspect_model
 from .protocol import (
     BACKENDS,
+    LEGACY_MODEL_VARIANT_BONSAI2_9B,
     MODEL_VARIANT_BONSAI2_9B,
     CancelFn,
     EngineConfig,
@@ -249,24 +250,28 @@ class NativeEngine(_Handle):
             return self._call("ds4_engine_" + name)
 
         deep, glm, qwen = get("is_deepseek41"), get("is_glm_dsa"), get("is_qwen4")
-        mellum = get("is_mellum") if self._lib.has("ds4_engine_is_mellum") else False
+        mellum = bool(get("is_mellum")) if self._lib.has("ds4_engine_is_mellum") else False
         model_id = get("model_id")
         variant = (
             int_result(self._call("ds4_engine_model_variant")) if self._lib.has("ds4_engine_model_variant") else None
         )
-        if model_id == MODEL_VARIANT_BONSAI2_9B:
-            if variant is None:
-                raise AbiMismatch(
-                    "Bonsai 2 9B model identified but ds4_engine_model_variant is unavailable; "
-                    "install the Satyrn extension bindings or a library that supports variant identification"
-                )
-            if variant != MODEL_VARIANT_BONSAI2_9B:
-                raise AbiMismatch(
-                    f"Bonsai 2 9B model identified by model id {model_id} but "
-                    f"ds4_engine_model_variant reports {variant}"
-                )
-        elif variant == MODEL_VARIANT_BONSAI2_9B:
-            raise AbiMismatch(f"ds4_engine_model_variant reports Bonsai 2 9B but model id is {model_id}")
+        if mellum:
+            # A positive Mellum predicate identifies the loaded model even when
+            # an older host binding carries a stale variant table. Current
+            # Bonsai 2 9B identity (variant or model id 11) is unambiguously
+            # contradictory and must fail before generation.
+            if MODEL_VARIANT_BONSAI2_9B in (variant, model_id):
+                raise AbiMismatch("model variant 11 (Bonsai 2 9B) contradicts positive Mellum identity")
+            is_bonsai2_9b = False
+        elif variant is not None:
+            if model_id != variant:
+                raise AbiMismatch(f"model id {model_id} contradicts model variant {variant}")
+            is_bonsai2_9b = variant in (LEGACY_MODEL_VARIANT_BONSAI2_9B, MODEL_VARIANT_BONSAI2_9B)
+        else:
+            # Independently sufficient core identity: historical Bonsai
+            # variant 10 and current variant 11 both resolve without the
+            # optional extension when Mellum identity is negative/absent.
+            is_bonsai2_9b = model_id in (LEGACY_MODEL_VARIANT_BONSAI2_9B, MODEL_VARIANT_BONSAI2_9B)
         return EngineInfo(
             get("model_name").decode(),
             model_id,
@@ -279,11 +284,11 @@ class NativeEngine(_Handle):
             get("mtp_draft_tokens"),
             get("vocab_size"),
             mellum,
-            is_qwen4_35b=get("is_qwen4_35b") if self._lib.has("ds4_engine_is_qwen4_35b") else False,
+            is_qwen4_35b=(get("is_qwen4_35b") if self._lib.has("ds4_engine_is_qwen4_35b") else False),
             mtp_exact_sampling=(get("mtp_exact_sampling") if self._lib.has("ds4_engine_mtp_exact_sampling") else False),
             has_speculative=self._lib.has("ds4_session_eval_speculative"),
             has_qwen4_sampling_defaults=self._lib.has("ds4_apply_qwen4_sampling_defaults"),
-            is_bonsai2_9b=variant == MODEL_VARIANT_BONSAI2_9B,
+            is_bonsai2_9b=is_bonsai2_9b,
         )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
