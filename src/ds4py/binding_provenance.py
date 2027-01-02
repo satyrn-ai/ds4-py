@@ -33,13 +33,17 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
-from ds4py._pydantic_ai_compat import is_framework_added_part, is_legacy_retry_prompt, retry_feedback_wire_parts
+from ds4py._pydantic_ai_compat import (
+    capability_wire_parts,
+    is_framework_added_part,
+    is_legacy_retry_prompt,
+    retry_feedback_wire_parts,
+)
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
 from ds4py.message_rendering import (
-    CONVERSATION_SUMMARY_CLOSE,
-    CONVERSATION_SUMMARY_OPEN,
+    compaction_summary_content_parts,
     compaction_summary_parts,
     stable_text,
     user_prompt_text,
@@ -68,7 +72,6 @@ class _MessageProjection(TypedDict):
     instructions: NotRequired[str]
 
 
-_CLEARED_NOTE_METADATA = "pydantic-ai-harness.compaction.cleared-results.v1"
 _CLEARED_NOTE_RE = re.compile(
     r"\d+ earlier tool results? (?:was|were) cleared to save context\. "
     r"Call the tool again if you need its result\."
@@ -79,8 +82,7 @@ def _is_cleared_tool_results_part(part: object) -> bool:
     return (
         isinstance(part, CompactionPart)
         and part.kind == "truncation"
-        and isinstance(part.metadata, Mapping)
-        and _CLEARED_NOTE_METADATA in part.metadata
+        and bool(_CLEARED_NOTE_RE.search(part.content or ""))
     )
 
 
@@ -151,6 +153,8 @@ def _retry_feedback_projection(
     original: object,
     part: Mapping[str, object],
     raw_legacy: object,
+    *,
+    legacy: bool,
 ) -> _ProjectionPart:
     """Project retry feedback by its prepared wire form, preserving legacy snapshots."""
     content = stable_text(_json_safe_content(part["content"]))
@@ -164,6 +168,8 @@ def _retry_feedback_projection(
                 "content": content,
                 "id": tool_call_id,
             }
+    if legacy:
+        return {"kind": "retry-feedback", "content": content}
     if isinstance(original, RetryFeedbackPart):
         wire_kind, wire_text = retry_feedback_wire_parts(original)
         return {"kind": wire_kind, "content": wire_text}
@@ -186,43 +192,7 @@ def _normalized_instructions(instructions: str, *, bonsai: bool = False) -> str:
     return "\n\n".join(blocks)
 
 
-def _projection_instruction_part(
-    part: Mapping[str, object],
-    original: object,
-    *,
-    bonsai: bool,
-) -> _ProjectionPart | None:
-    kind = part["part_kind"]
-    content = part.get("content")
-    if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
-        return {"kind": cast("str", kind), "content": _json_safe_content(content)}
-    if kind == "instruction-delta":
-        if isinstance(original, InstructionDeltaPart):
-            rendered = (
-                f"<system>{original.render(inline_system=False)}</system>"
-                if bonsai
-                else original.render(inline_system=True)
-            )
-        else:
-            rendered = content
-        return {
-            "kind": "user-prompt" if bonsai else "system-prompt",
-            "content": _json_safe_content(rendered),
-        }
-    if kind == "capability" and cast("Mapping[str, object]", part.get("rendering") or {}).get("voice") == "instruction":
-        capability_content = (
-            f"<system>{stable_text(original.model_content())}</system>"
-            if bonsai and isinstance(original, InstructionCapabilityPart)
-            else content
-        )
-        return {
-            "kind": "user-prompt" if bonsai else "system-prompt",
-            "content": _json_safe_content(capability_content),
-        }
-    return None
-
-
-def _projection(
+def _projection(  # noqa: C901, PLR0912, PLR0915 - One branch per persisted request part shape.
     message: ModelMessage,
     *,
     legacy: bool = False,
@@ -237,31 +207,68 @@ def _projection(
     legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
     for index, part in enumerate(dumped["parts"]):
         original = message.parts[index]
-        if is_framework_added_part(original) or isinstance(
+        if (not legacy and is_framework_added_part(original)) or isinstance(
             original, (CapabilityLoadDeltaPart, ToolAvailabilityDeltaPart)
         ):
             continue
         kind = part["part_kind"]
         if isinstance(original, CompactionPart):
+            if legacy:
+                continue
             _, note = compaction_summary_parts(original)
-            content = original.content or ""
+            content_parts = compaction_summary_content_parts(original)
             if normalize_cleared and _is_cleared_tool_results_part(original):
-                content = _cleared_note_normalized(content)
+                content_parts = (
+                    content_parts[0],
+                    _cleared_note_normalized(content_parts[1]),
+                    content_parts[2],
+                )
             projected["parts"].append(
                 {
                     "kind": "user-prompt",
                     "content": [
-                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_OPEN, "metadata": None},
-                        {"kind": "text-content", "content": content, "metadata": None},
-                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_CLOSE, "metadata": None},
+                        {"kind": "text-content", "content": content, "metadata": None} for content in content_parts
                     ],
                 }
             )
             projected["parts"].append({"kind": "system-prompt", "content": note})
             continue
-        instruction_part = _projection_instruction_part(part, original, bonsai=bonsai)
-        if instruction_part is not None:
-            projected["parts"].append(instruction_part)
+        if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
+            projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
+        elif kind == "instruction-delta" and not legacy:
+            if isinstance(original, InstructionDeltaPart):
+                rendered = (
+                    f"<system>{original.render(inline_system=False)}</system>"
+                    if bonsai
+                    else original.render(inline_system=True)
+                )
+            else:
+                rendered = part["content"]
+            projected["parts"].append(
+                {
+                    "kind": "user-prompt" if bonsai else "system-prompt",
+                    "content": _json_safe_content(rendered),
+                }
+            )
+        elif kind == "capability" and not legacy:
+            if isinstance(original, InstructionCapabilityPart):
+                if bonsai:
+                    projected["parts"].append(
+                        {
+                            "kind": "user-prompt",
+                            "content": _json_safe_content(f"<system>{stable_text(original.model_content())}</system>"),
+                        }
+                    )
+                else:
+                    for wire_part in capability_wire_parts(original):
+                        projected["parts"].extend(_projection(ModelRequest([wire_part]), bonsai=bonsai)["parts"])
+            elif cast("Mapping[str, object]", part.get("rendering") or {}).get("voice") == "instruction":
+                projected["parts"].append(
+                    {
+                        "kind": "user-prompt" if bonsai else "system-prompt",
+                        "content": _json_safe_content(part.get("content")),
+                    }
+                )
         elif kind == "tool-call":
             item: _ProjectionPart = {
                 "kind": kind,
@@ -290,7 +297,9 @@ def _projection(
                 result["retried"] = True
             projected["parts"].append(result)
         elif kind == "retry-feedback":
-            projected["parts"].append(_retry_feedback_projection(original, part, legacy_by_index.get(str(index))))
+            projected["parts"].append(
+                _retry_feedback_projection(original, part, legacy_by_index.get(str(index)), legacy=legacy)
+            )
     return projected
 
 
@@ -326,39 +335,12 @@ def ensure_message_keys(messages: Sequence[ModelMessage]) -> None:
         _ensure_key(message)
 
 
-def keyed_messages(
-    messages: Sequence[ModelMessage],
-    records: Sequence[BoundMessage],
-    bound_messages: Sequence[ModelMessage] | None = None,
-    *,
-    bonsai: bool = False,
-) -> list[tuple[str, str]]:
-    """Pair each message with its key and content hash.
-
-    The harness renders requests from processed copies, so a key written on
-    an earlier request can be missing from the message handed back here. The
-    transcript records are the authority: a message at the same position with
-    the same content is the message they were rendered from, so it keeps
-    their key instead of forcing a rewrite.
-    """
+def keyed_messages(messages: Sequence[ModelMessage], *, bonsai: bool = False) -> list[tuple[str, str]]:
+    """Pair reconciled messages with their keys and content hashes."""
     keyed = []
-    for index, message in enumerate(messages):
+    for message in messages:
         content_hash = _content_hash(message, bonsai=bonsai)
-        key = (message.metadata or {}).get(DS4_KEY)
-        if (key is None and index < len(records) and records[index].content_hash == content_hash) or (
-            key is None
-            and index < len(records)
-            and bound_messages is not None
-            and index < len(bound_messages)
-            and _unkeyed_recovery_hash(message, bonsai=bonsai)
-            == _unkeyed_recovery_hash(bound_messages[index], bonsai=bonsai)
-        ):
-            key = records[index].key
-            metadata = dict(message.metadata or {})
-            metadata[DS4_KEY] = key
-            message.metadata = metadata
-        else:
-            key = _ensure_key(message)
+        key = _ensure_key(message)
         keyed.append((key, content_hash))
     return keyed
 
@@ -378,17 +360,15 @@ def message_content_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
 
 
 def _key_recovery_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
-    """Match processed copies that gained request instructions but lost their key."""
-    projection = _projection(message, bonsai=bonsai)
-    projection.pop("instructions", None)
-    return _digest(projection)
+    """Match processed copies by the shared key-recovery projection."""
+    return _digest(_recovery_projection(message, bonsai=bonsai))
 
 
-def _unkeyed_recovery_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
-    """Match unkeyed copies whose cleared-tool-results count changed in place."""
+def _recovery_projection(message: ModelMessage, *, bonsai: bool = False) -> _MessageProjection:
+    """Project a message the way key recovery matches unkeyed copies."""
     projection = _projection(message, normalize_cleared=True, bonsai=bonsai)
     projection.pop("instructions", None)
-    return _digest(projection)
+    return projection
 
 
 def _validate(messages: Sequence[ModelMessage]) -> None:
@@ -434,6 +414,7 @@ def is_resident_message(message: ModelMessage) -> TypeIs[ModelRequest]:
         and not any(isinstance(part, UserPromptPart) for part in message.parts)
         and all(
             isinstance(part, (SystemPromptPart, InstructionPart, InstructionBaselinePart, InstructionDeltaPart))
+            or (isinstance(part, InstructionCapabilityPart) and part.scope == "conversation")
             for part in message.parts
         )
     )

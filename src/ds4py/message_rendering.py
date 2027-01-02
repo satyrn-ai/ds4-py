@@ -1,7 +1,7 @@
 """Render canonical harness messages into engine token segments."""
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai.messages import (
@@ -27,6 +27,7 @@ from pydantic_ai.messages import (
 
 from ds4py._pydantic_ai_compat import (
     LegacyRetryPromptPart,
+    capability_wire_parts,
     is_framework_added_part,
     is_legacy_retry_prompt,
     retry_feedback_wire_parts,
@@ -88,10 +89,14 @@ SUMMARY_NOTES = {
 SUMMARY_ATTRIBUTION = " The <pyai:conversation_summary> is not from the user or the application."
 
 
+def compaction_summary_content_parts(part: CompactionPart) -> tuple[str, str, str]:
+    """Return the framed summary pieces a local compaction part renders for DS4."""
+    return CONVERSATION_SUMMARY_OPEN, part.content or "", CONVERSATION_SUMMARY_CLOSE
+
+
 def compaction_summary_parts(part: CompactionPart) -> tuple[str, str]:
     """Return the body and system note a local compaction part renders as for DS4."""
-    content = part.content or ""
-    body = f"{CONVERSATION_SUMMARY_OPEN}{content}{CONVERSATION_SUMMARY_CLOSE}"
+    body = "".join(compaction_summary_content_parts(part))
     note = SUMMARY_NOTES.get(part.kind, SUMMARY_NOTES["summary"]) + SUMMARY_ATTRIBUTION
     return body, note
 
@@ -112,13 +117,22 @@ def user_prompt_text(part: UserPromptPart) -> str:
     return "".join(pieces)
 
 
-def user_prompt_content(part: UserPromptPart) -> str:
-    return user_prompt_text(part)
+def _append_capability(part: InstructionCapabilityPart, append: Callable[[str, str], None]) -> None:
+    """Render a capability through the same source-aware conversion as projection."""
+    for wire_part in capability_wire_parts(part):
+        if isinstance(wire_part, SystemPromptPart):
+            append("system", wire_part.content)
+        else:
+            append("user", user_prompt_text(wire_part))
 
 
-def is_real_user_content(text: str) -> bool:
-    """Wrapped tool-response user content does not start a new user request."""
-    return not (text.startswith("<tool_response>") and text.endswith("</tool_response>"))
+def _tool_call_arguments(args: str | Mapping[str, object] | None) -> Mapping[str, object]:
+    value: object = json.loads(args) if isinstance(args, str) else args
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
+        raise ValueError("tool call arguments must be a mapping")
+    return cast("Mapping[str, object]", value)
 
 
 def _content_parts(message: ModelResponse) -> list[object]:
@@ -181,13 +195,9 @@ def _retry_text(part: LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart
     return text if text.startswith("Tool error:") else "Tool error: " + text
 
 
-def _tool_call_arguments(args: str | Mapping[str, object] | None) -> Mapping[str, object]:
-    value: object = json.loads(args) if isinstance(args, str) else args
-    if value is None:
-        return {}
-    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
-        raise ValueError("tool call arguments must be a mapping")
-    return cast("Mapping[str, object]", value)
+def is_real_user_content(text: str) -> bool:
+    """Wrapped tool-response user content does not start a new user request."""
+    return not (text.startswith("<tool_response>") and text.endswith("</tool_response>"))
 
 
 class MessageRenderer:
@@ -200,26 +210,6 @@ class MessageRenderer:
         engine = getattr(self, "engine", None)
         info = getattr(engine, "info", None)
         return bool(getattr(info, "is_bonsai2_9b", False))
-
-    @staticmethod
-    def _instruction_part_text(part: object) -> str | None:
-        if isinstance(part, InstructionDeltaPart):
-            # Loaded capabilities reach the model through history as rendered
-            # system statements, not through the instruction prefix.
-            return part.render(inline_system=True)
-        if isinstance(part, (SystemPromptPart, InstructionPart)):
-            return part.content
-        if isinstance(part, InstructionCapabilityPart):
-            return stable_text(part.model_content())
-        return None
-
-    def _instruction_segment(self, part: object, *, bonsai: bool) -> tuple[str, str] | None:
-        if bonsai and isinstance(part, InstructionDeltaPart):
-            return "user", f"<system>{part.render(inline_system=False)}</system>"
-        if bonsai and isinstance(part, InstructionCapabilityPart):
-            return "user", f"<system>{stable_text(part.model_content())}</system>"
-        text = self._instruction_part_text(part)
-        return None if text is None else ("system", text)
 
     @staticmethod
     def _retry_feedback_segment(part: RetryFeedbackPart, *, bonsai: bool) -> tuple[str, str]:
@@ -239,6 +229,42 @@ class MessageRenderer:
                 results.append(_retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current)))
             index += 1
         return results, index
+
+    def _append_request_part(
+        self,
+        part: object,
+        append: Callable[[str, str], None],
+        *,
+        bonsai: bool,
+    ) -> bool:
+        handled = True
+        if isinstance(part, InstructionBaselinePart):
+            # Framework bookkeeping: the request's ``instructions`` carry the
+            # prefix these parts describe, and no model is sent them.
+            pass
+        elif isinstance(part, InstructionDeltaPart):
+            if bonsai:
+                append("user", f"<system>{part.render(inline_system=False)}</system>")
+            else:
+                append("system", part.render(inline_system=True))
+        elif isinstance(part, (SystemPromptPart, InstructionPart)):
+            append("system", part.content)
+        elif isinstance(part, InstructionCapabilityPart):
+            if bonsai:
+                append("user", f"<system>{stable_text(part.model_content())}</system>")
+            else:
+                _append_capability(part, append)
+        elif isinstance(part, CompactionPart):
+            body, note = compaction_summary_parts(part)
+            append("user", body)
+            append("user" if bonsai else "system", f"<system>{note}</system>" if bonsai else note)
+        elif isinstance(part, UserPromptPart):
+            append("user", user_prompt_text(part))
+        elif isinstance(part, RetryFeedbackPart):
+            append(*self._retry_feedback_segment(part, bonsai=bonsai))
+        else:
+            handled = False
+        return handled
 
     def request_segments(
         self,
@@ -270,36 +296,13 @@ class MessageRenderer:
             if is_framework_added_part(part) or isinstance(part, (CapabilityLoadDeltaPart, ToolAvailabilityDeltaPart)):
                 index += 1
                 continue
-            if isinstance(
-                part,
-                (
-                    InstructionBaselinePart,
-                    InstructionDeltaPart,
-                    SystemPromptPart,
-                    InstructionPart,
-                    InstructionCapabilityPart,
-                ),
-            ):
-                segment = self._instruction_segment(part, bonsai=bonsai)
-                if segment is not None:
-                    append(*segment)
+            if self._append_request_part(part, append, bonsai=bonsai):
                 index += 1
-            elif isinstance(part, CompactionPart):
-                body, note = compaction_summary_parts(part)
-                append("user", body)
-                append("user" if bonsai else "system", f"<system>{note}</system>" if bonsai else note)
-                index += 1
-            elif isinstance(part, UserPromptPart):
-                append("user", user_prompt_text(part))
-                index += 1
-            elif isinstance(part, RetryFeedbackPart):
-                append(*self._retry_feedback_segment(part, bonsai=bonsai))
-                index += 1
-            else:
-                results, index = self._tool_result_texts(parts, index)
-                if not results:
-                    raise EngineError(f"unsupported request part: {type(part).__name__}")
-                append_results(results)
+                continue
+            results, index = self._tool_result_texts(parts, index)
+            if not results:
+                raise EngineError(f"unsupported request part: {type(part).__name__}")
+            append_results(results)
         return segments
 
     def _dsml_calls(self, parts: Sequence[ToolCallPart], sampled: bool) -> str:
