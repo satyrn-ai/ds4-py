@@ -6,6 +6,7 @@ import operator
 import sys
 from collections.abc import Buffer
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar, SupportsFloat, SupportsIndex, cast, override
 from uuid import uuid4
@@ -37,6 +38,7 @@ try:
     get_current_run_context = run_context_module.get_current_run_context
 except AttributeError:
     raise ImportError(_MOVED_ACCESSOR) from None
+from pydantic_ai.messages import CapabilityLoadDeltaPart, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.native_tools import AbstractNativeTool
 from pydantic_ai.profiles import ModelProfile, ToolAdditionMode, ToolDeferralMode
@@ -44,6 +46,7 @@ from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 from pydantic_ai.usage import RequestUsage
 from typing_extensions import sentinel
 
+from ds4py._pydantic_ai_compat import is_framework_added_part
 from ds4py.async_session import await_retained, cancel_session_operation, drain_operation
 from ds4py.binding import MessageBinder
 from ds4py.engine.events import (
@@ -181,6 +184,40 @@ class DS4Model(Model):
         return frozenset[type[AbstractNativeTool]]()
 
     @override
+    def prepare_messages(
+        self,
+        messages: list[ModelMessage],
+        model_request_parameters: ModelRequestParameters | None = None,
+    ) -> list[ModelMessage]:
+        prepared = super().prepare_messages(messages, model_request_parameters)
+        if not self.session.engine.info.is_bonsai2_9b:
+            return prepared
+        # Pydantic counts instruction statements that open the first request as
+        # the standing prompt, so it leaves them as SystemPromptParts. Bonsai has
+        # no inline system role; wrap only the statements projected from a
+        # request that explicitly records loaded capabilities.
+        for original in messages:
+            if not isinstance(original, ModelRequest) or not any(
+                isinstance(part, CapabilityLoadDeltaPart) for part in original.parts
+            ):
+                continue
+            key = (original.metadata or {}).get(DS4_KEY)
+            if not isinstance(key, str):
+                continue
+            for index, candidate in enumerate(prepared):
+                if not isinstance(candidate, ModelRequest) or (candidate.metadata or {}).get(DS4_KEY) != key:
+                    continue
+                parts = [
+                    UserPromptPart(content=f"<system>{part.content}</system>")
+                    if isinstance(part, SystemPromptPart) and not is_framework_added_part(part)
+                    else part
+                    for part in candidate.parts
+                ]
+                if any(new is not old for new, old in zip(parts, candidate.parts, strict=True)):
+                    prepared[index] = replace(candidate, parts=parts)
+        return prepared
+
+    @override
     def _instance_profile_defaults(self, profile: ModelProfile) -> ModelProfile:
         return ModelProfile(
             **{
@@ -188,7 +225,7 @@ class DS4Model(Model):
                 "context_window": self.session.engine.config.ctx,
                 "supports_thinking": True,
                 "supports_tools": True,
-                "supports_inline_system_prompts": True,
+                "supports_inline_system_prompts": not self.session.engine.info.is_bonsai2_9b,
                 "supports_json_schema_output": False,
                 "supports_json_object_output": False,
                 "default_structured_output_mode": "prompted",

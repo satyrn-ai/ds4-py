@@ -137,9 +137,10 @@ def validate_restore_snapshot(
     case: RestoreCasePlan | None = None,
 ) -> ContextCutFrontier | None:
     """Validate snapshot/provenance agreement without mutating live state."""
+    bonsai = binder.session.engine.info.is_bonsai2_9b
     if case is not None and case.ignore_view_segments:
         try:
-            validate_canonical_snapshot(snapshot.messages)
+            validate_canonical_snapshot(snapshot.messages, bonsai=bonsai)
         except EngineError as error:
             raise StoreError(f"{session_dir / 'save.json'}: cannot restore canonical history: {error}") from error
         return None
@@ -152,6 +153,7 @@ def validate_restore_snapshot(
                 request_view=record.request_view,
                 segments=record.segments,
                 loaded=None,
+                bonsai=bonsai,
             )
             return derive_frontier(snapshot.messages, prepared, restore_boundary=case.restore_boundary)
         except EngineError as error:

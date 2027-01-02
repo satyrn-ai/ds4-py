@@ -53,19 +53,21 @@ def _message_key(message: ModelMessage) -> str:
     return key
 
 
-def _canonical_identities(messages: Sequence[ModelMessage]) -> dict[str, str]:
+def _canonical_identities(messages: Sequence[ModelMessage], *, bonsai: bool = False) -> dict[str, str]:
     identities: dict[str, str] = {}
     for message in messages:
         key = _message_key(message)
         if key in identities:
             raise EngineError(f"canonical history has duplicate message key {key!r}")
-        identities[key] = message_content_hash(message)
+        identities[key] = message_content_hash(message, bonsai=bonsai)
     return identities
 
 
 def _validate_view_identities(
     canonical: Mapping[str, str],
     request_view: Sequence[ModelMessage],
+    *,
+    bonsai: bool = False,
 ) -> None:
     for message in request_view:
         metadata = message.metadata or {}
@@ -84,7 +86,7 @@ def _validate_view_identities(
             continue
         if marker is not None or DS4_VIEW_OF in metadata:
             raise EngineError("projected request has invalid paging metadata")
-        if canonical.get(key) != message_content_hash(message):
+        if canonical.get(key) != message_content_hash(message, bonsai=bonsai):
             raise EngineError("an unmarked view message must resolve to canonical content with the same key and hash")
 
 
@@ -180,11 +182,12 @@ def build_request_projection(
     live_tokens: Sequence[int],
     canonical_messages: Sequence[ModelMessage],
     plan: BindingPlan,
+    bonsai: bool = False,
 ) -> RequestProjection:
     """Reconstruct the scratch request and derive spans from planned records."""
 
-    canonical = _canonical_identities(canonical_messages)
-    _validate_view_identities(canonical, plan.messages)
+    canonical = _canonical_identities(canonical_messages, bonsai=bonsai)
+    _validate_view_identities(canonical, plan.messages, bonsai=bonsai)
     records = plan.boundaries[-1].records if plan.boundaries else plan.initial.records
     record_by_key = {record.key: record for record in records}
     units = tuple(_unit_span(group, plan.messages, record_by_key) for group in _unit_groups(plan.messages))

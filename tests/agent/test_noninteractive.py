@@ -420,6 +420,7 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "project_trusted": False,
         "before_identity_change": None,
         "after_identity_change": None,
+        "capability_composer": None,
     }
     assert [(turn.role, turn.content) for turn in cast("Any", runtime.loaded)] == [
         ("user", "earlier"),

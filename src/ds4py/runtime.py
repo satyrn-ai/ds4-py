@@ -39,7 +39,7 @@ from pydantic_ai_harness.step_persistence import (
     RunRecord as StepRunRecord,
 )
 
-from ds4py.agent import QuestionAnswerer, build_agent_components
+from ds4py.agent import AgentComponents, QuestionAnswerer, build_agent_components
 from ds4py.async_session import await_retained, drain_operation
 from ds4py.binding_provenance import message_content_hash
 from ds4py.capabilities.context import ContextComposition, ContextStrategy
@@ -71,6 +71,9 @@ from ds4py.store import (
     SaveRecord,
     SessionStore,
 )
+
+type CapabilityComposer = Callable[[DS4Model, Path, AgentComponents], AgentComponents]
+"""Compose downstream capabilities over the default runtime components."""
 
 _PLACEHOLDER_HEADER = KV_HEADER.pack(KV_MAGIC, KV_VERSION, 0)
 _SAVE_PREFIX = ".save-"
@@ -389,6 +392,7 @@ class AgentRuntime:
         project_trusted: bool = False,
         before_identity_change: Callable[[], None] | None = None,
         after_identity_change: Callable[[], None] | None = None,
+        capability_composer: CapabilityComposer | None = None,
     ) -> None:
         self.model = model
         self.project_dir = Path(project_dir)
@@ -423,6 +427,8 @@ class AgentRuntime:
             context=context if context is not None else ContextComposition(),
             tool_profile=tool_profile,
         )
+        if capability_composer is not None:
+            self.components = capability_composer(model, self.project_dir, self.components)
         self.components.agent = _RuntimeAgent(self.components.agent, self)
         self._agent = self.components.agent
         self._notes = next(
@@ -872,8 +878,9 @@ class AgentRuntime:
         # fork instead of inferring canonical identity from runtime status.
         candidates = self.model.binder.adopt(host_messages, publish=False)
         current = self._messages[: len(candidates)]
+        bonsai = self.model.session.engine.info.is_bonsai2_9b
         if len(candidates) <= len(self._messages) and all(
-            message_content_hash(candidate) == message_content_hash(accepted)
+            message_content_hash(candidate, bonsai=bonsai) == message_content_hash(accepted, bonsai=bonsai)
             for candidate, accepted in zip(candidates, current, strict=True)
         ):
             # Pax can add instruction bookkeeping after the interrupted

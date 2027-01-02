@@ -8,7 +8,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, override
 from uuid import uuid4
 
-from pydantic_ai.messages import InstructionPart, ModelRequest, SystemPromptPart, UserPromptPart
+from pydantic_ai.messages import (
+    CapabilityInstructionSource,
+    CapabilityLoadDeltaPart,
+    InstructionDeltaPart,
+    InstructionPart,
+    ModelRequest,
+    SystemPromptPart,
+    UserPromptPart,
+)
 
 from ds4py.async_session import run_session_operation, session_operation_owner
 from ds4py.capabilities.compaction_tail import plan_tail
@@ -132,11 +140,22 @@ class LLMCompaction(ContextStrategy):
                 for message in tail.snapshot[: tail.cut_messages]
                 if isinstance(message, ModelRequest)
                 for part in message.parts
-                if isinstance(part, (SystemPromptPart, InstructionPart))
+                if isinstance(part, (SystemPromptPart, InstructionPart, InstructionDeltaPart))
             ]
+            loaded: list[str] = []
+            for part in parts:
+                if (
+                    isinstance(part, InstructionDeltaPart)
+                    and part.id is not None
+                    and isinstance(part.id.source, CapabilityInstructionSource)
+                    and part.id.source.id
+                    and part.id.source.id not in loaded
+                ):
+                    loaded.append(part.id.source.id)
+            load_record = [CapabilityLoadDeltaPart(loaded=loaded)] if loaded else []
             key = uuid4().hex
             request = ModelRequest(
-                [*parts, UserPromptPart(summary.summary)],
+                [*load_record, *parts, UserPromptPart(summary.summary)],
                 instructions=next(
                     (
                         message.instructions
@@ -152,10 +171,16 @@ class LLMCompaction(ContextStrategy):
             )
             rendered = self.binder.render_request(request, prefix=prefix)
             replacement = TranscriptReplacement.concat(rendered, tail.retained)
+            generated = len(summary.tokens)
+            if reason in ("reserve", "tool_result") and len(replacement.tokens) >= old:
+                # A summary of an already-summarized only history can re-render
+                # to the same length. Installing it cannot make reserve room and
+                # would hide the no-progress resume behind a success event.
+                outcome = "noop"
+                return CompactionResult("", 0, len(messages), generated)
             await commit_compaction(
                 self.binder, messages, [request, *tail.messages], replacement, operations=operations
             )
-            generated = len(summary.tokens)
             session.emit(
                 "compacted",
                 reason=reason,

@@ -1,0 +1,238 @@
+{
+  "format_version": 1,
+  "family": "bonsai2_9b",
+  "expected": {
+    "assistant-reasoning-after-last-user": {
+      "case_id": "assistant-reasoning-after-last-user",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 155,
+        "bytes": 155,
+        "sha256": "53eb1319bdc18f163743f151d9a708ede99a54b379e6c6ed90baf4d3b613fa9e"
+      }
+    },
+    "capability-late-system": {
+      "case_id": "capability-late-system",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "System message must be at the beginning.",
+      "text": null
+    },
+    "capability-projection-user-system": {
+      "case_id": "capability-projection-user-system",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 7300,
+        "bytes": 7300,
+        "sha256": "50d70a1b26fe7a009cf4625c80dce5d3f234e67b3647239073fba4cfc3009201"
+      }
+    },
+    "capability-turn1": {
+      "case_id": "capability-turn1",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 6649,
+        "bytes": 6649,
+        "sha256": "3bb8d2f80a3034ffc696c17192da46a26ee15af137f5619432281a7360d5c279"
+      }
+    },
+    "capability-turn2-nonthinking": {
+      "case_id": "capability-turn2-nonthinking",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 6905,
+        "bytes": 6905,
+        "sha256": "0b814fe1c541a5e72941dca1d34e8935ccf1387990df4b54cc1ecf181370780c"
+      }
+    },
+    "capability-turn3-no-delta": {
+      "case_id": "capability-turn3-no-delta",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 7212,
+        "bytes": 7212,
+        "sha256": "8074a718b208ef8d75ab6abca16f6fb1cf651855ede4a9ccbc590e88215e9238"
+      }
+    },
+    "capability-turn3-tool-plus-delta": {
+      "case_id": "capability-turn3-tool-plus-delta",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 7295,
+        "bytes": 7295,
+        "sha256": "bbc41fe8a56fd7b625d84005e85c4f2269d727c9ed5de1cf9454edee65888d11"
+      }
+    },
+    "capability-turn3-user-delta": {
+      "case_id": "capability-turn3-user-delta",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 7283,
+        "bytes": 7283,
+        "sha256": "24fb0d1896cb84e88211dcb563e2b063779cc723608e19dde4dcea9f5c4facf8"
+      }
+    },
+    "error-late-system": {
+      "case_id": "error-late-system",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "System message must be at the beginning.",
+      "text": null
+    },
+    "error-no-messages": {
+      "case_id": "error-no-messages",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "No messages provided.",
+      "text": null
+    },
+    "error-system-image": {
+      "case_id": "error-system-image",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "System message cannot contain images.",
+      "text": null
+    },
+    "error-tool-only-no-user": {
+      "case_id": "error-tool-only-no-user",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "No user query found in messages.",
+      "text": null
+    },
+    "error-unexpected-content-item": {
+      "case_id": "error-unexpected-content-item",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "Unexpected item type in content.",
+      "text": null
+    },
+    "error-unexpected-content": {
+      "case_id": "error-unexpected-content",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "Unexpected content type.",
+      "text": null
+    },
+    "error-unexpected-role": {
+      "case_id": "error-unexpected-role",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "error",
+      "expected_error": "Unexpected message role.",
+      "text": null
+    },
+    "gguf-audio-controls": {
+      "case_id": "gguf-audio-controls",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 232,
+        "bytes": 232,
+        "sha256": "54f42b2331b66145914fcfd1d2ada7f5dfe3006596e8dcd31f9e74c0a91a93e0"
+      }
+    },
+    "ordinary-basic-nonthinking": {
+      "case_id": "ordinary-basic-nonthinking",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 148,
+        "bytes": 148,
+        "sha256": "a732b0d56a8b0b702841fcba0aefc9307966b6522c8d9972f6541e3c060b628a"
+      }
+    },
+    "ordinary-basic-thinking": {
+      "case_id": "ordinary-basic-thinking",
+      "family": "bonsai2_9b",
+      "qualification": "independently-qualified",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 137,
+        "bytes": 137,
+        "sha256": "8f99f005ff277609c779e023281d4888af1cf3e12539fe2ca2961108c27811ca"
+      }
+    },
+    "payload-markers-safe": {
+      "case_id": "payload-markers-safe",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 404,
+        "bytes": 406,
+        "sha256": "1e3a8a00c640c9a35f6e8ad94be500fa54af3ab3b3a1aa0238c902c24fc03f4d"
+      }
+    },
+    "production-tools-order": {
+      "case_id": "production-tools-order",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 6593,
+        "bytes": 6593,
+        "sha256": "c594b5abb20755edf43c3423c1fff7f51a5a5fc73229ccfa18c4aac9c950194e"
+      }
+    },
+    "real-tools-history": {
+      "case_id": "real-tools-history",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 6159,
+        "bytes": 6162,
+        "sha256": "a246c0ec97f3e93204261e0b8abe710a837753ce1f1206179468096953a64d31"
+      }
+    },
+    "unicode-normalization": {
+      "case_id": "unicode-normalization",
+      "family": "bonsai2_9b",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 265,
+        "bytes": 283,
+        "sha256": "bdb199d0e21afe1f417d9823e6d56e1a57e8a6368ed29676b604e4807bc3bcf7"
+      }
+    }
+  }
+}

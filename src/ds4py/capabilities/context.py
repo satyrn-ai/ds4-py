@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, override
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ToolReturn, ToolReturnPart
 
+from ds4py._pydantic_ai_compat import record_loaded_instruction_history
 from ds4py.errors import ContextExhausted, EngineError
 from ds4py.summary_usage import summary_usage
 
@@ -192,8 +193,10 @@ class ContextStrategy(AbstractCapability, ABC):
         room = await self._recover_room(ctx, overflow)
         # Compaction may replace the message objects, so select from live history.
         pending = ctx.messages[-1]
+        if not isinstance(pending, ModelRequest):
+            return
         results = [part for part in pending.parts if isinstance(part, ToolReturnPart)]
-        self._reject_until_fit(results, room, needed)
+        self._reject_until_fit(results, room, needed, request=pending)
 
     def request_messages(
         self, request_messages: list[ModelMessage], run_context: RunContext[object] | None
@@ -219,10 +222,25 @@ class ContextStrategy(AbstractCapability, ABC):
     def _needed_for_request(self, messages: Sequence[ModelMessage], request_context: ModelRequestContext) -> int:
         """Measure the effective configured projection, not the old bound chat."""
         params = request_context.model_request_parameters
+        all_parts = list(params.instruction_parts or [])
+        loaded_parts = [part for part in all_parts if params.instruction_visibility_of(part) == "via_history"]
+        prefix_parts = [part for part in all_parts if params.instruction_visibility_of(part) != "via_history"]
+        projected_messages = list(messages)
+        effective_params = params
+        if loaded_parts:
+            if projected_messages and isinstance(projected_messages[-1], ModelRequest):
+                target = replace(projected_messages[-1], parts=list(projected_messages[-1].parts))
+                projected_messages[-1] = target
+                record_loaded_instruction_history(projected_messages, loaded_parts, [target])
+            effective_params = replace(
+                params,
+                instruction_parts=prefix_parts or None,
+                instruction_visibility=None,
+            )
         count = self.binder.project_request(
-            messages,
+            projected_messages,
             tools=params.declared_tool_defs.values(),
-            instructions=self.binder.instructions_for_request(messages, params),
+            instructions=self.binder.instructions_for_request(projected_messages, effective_params),
         )
         return self.binder.reserve_overflow(count)
 
@@ -238,16 +256,38 @@ class ContextStrategy(AbstractCapability, ABC):
             attempt.report_legacy(room.generated_tokens)
         return room
 
-    def _reject_until_fit(self, results: Sequence[ToolReturnPart], room: RoomResult, needed: Callable[[], int]) -> None:
+    def _reject_until_fit(
+        self,
+        results: Sequence[ToolReturnPart],
+        room: RoomResult,
+        needed: Callable[[], int],
+        *,
+        request: ModelRequest | None = None,
+    ) -> None:
         """Reject trailing live results until the complete request fits exactly.
 
         An explicit owner failure forces the first rejection even when the
         complete request currently fits; subsequent rejections are minimal.
+        Typed returns are replaced with a plain failed tool return so their
+        content schema and successful-side semantics do not survive rejection.
         """
         for rejected, part in enumerate(reversed(results)):
             if (room.made_room or rejected > 0) and needed() <= 0:
                 return
-            part.content = TOOL_RESULT_DOES_NOT_FIT
+            if request is not None and type(part) is not ToolReturnPart:
+                replacement = ToolReturnPart(
+                    tool_name=part.tool_name,
+                    content=TOOL_RESULT_DOES_NOT_FIT,
+                    tool_call_id=part.tool_call_id,
+                    tool_kind=part.tool_kind,
+                    ui_visibility=part.ui_visibility,
+                    metadata=part.metadata,
+                    timestamp=part.timestamp,
+                    outcome="failed",
+                )
+                request.parts = [replacement if item is part else item for item in request.parts]
+            else:
+                part.content = TOOL_RESULT_DOES_NOT_FIT
         if needed() > 0:
             raise ContextExhausted("pending tool errors do not fit the context")
 

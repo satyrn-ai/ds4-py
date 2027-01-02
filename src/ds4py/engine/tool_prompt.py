@@ -4,7 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .hermes_prompt import tool_block_spans
+from .bonsai_prompt import tool_block_spans as bonsai_tool_block_spans
+from .hermes_prompt import tool_block_spans as hermes_tool_block_spans
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -41,7 +42,9 @@ class ToolPromptGenerator:
         """Separate trusted template markup from plain serialized definitions."""
         items = list(definitions)
         if self.family == "hermes":
-            return [ToolPromptSpan(text, rendered) for text, rendered in tool_block_spans(items)]
+            return [ToolPromptSpan(text, rendered) for text, rendered in hermes_tool_block_spans(items)]
+        if self.family == "bonsai2_9b":
+            return [ToolPromptSpan(text, rendered) for text, rendered in bonsai_tool_block_spans(items)]
         payloads = [
             {
                 "name": item.name,

@@ -120,6 +120,38 @@ def test_request_prepares_settings_and_uses_concrete_sampling_policy() -> None:
         assert samples[0] == (0.25, 7, 0.8, 0.05)
 
 
+def test_request_preserves_explicit_zero_sampling_overrides() -> None:
+    with fake_engine(script=scripted_text("ok")) as engine:
+        session = engine.session()
+        model = DS4Model(
+            session,
+            sampling=SamplingPolicy(
+                temperature=0.8,
+                top_p=0.9,
+                min_p=0.02,
+                top_k=20,
+                presence_penalty=1.5,
+                seed=1,
+            ),
+        )
+        response = request(
+            model,
+            settings={
+                "temperature": 0.0,
+                "top_p": 0.0,
+                "top_k": 0,
+                "min_p": 0.0,
+                "presence_penalty": 0.0,
+            },
+        )
+        samples = session._worker.call(lambda engine_handle, native: list(cast("Any", native).samples)).result()
+        calls = session._worker.call(lambda engine_handle, native: list(cast("Any", native).calls)).result()
+
+    assert response.parts == [TextPart("ok")]
+    assert samples and set(samples) == {(0.0, 0, 0.0, 0.0)}
+    assert ("begin_sampling", 0.0) in calls
+
+
 def test_stock_model_follows_think_mode_sampling_and_preserves_presence() -> None:
     info = replace(
         FakeNative()._info,

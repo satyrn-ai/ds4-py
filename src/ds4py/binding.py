@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
+    ModelRequestPart,
     ModelResponse,
 )
 
@@ -32,6 +33,8 @@ from ds4py.binding_provenance import (
     _digest,
     _ensure_key,
     _key_recovery_hash,
+    _projection,
+    _unkeyed_recovery_hash,
     _validate,
     ensure_message_keys,
     prepare_provenance,
@@ -45,7 +48,7 @@ from ds4py.message_rendering import MessageRenderer
 from ds4py.store import SegmentProvenance
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from pydantic_ai.models import ModelRequestParameters
 
@@ -102,6 +105,192 @@ class RenderedRequestView:
     plan: BindingPlan
 
 
+def _request_scoped_tail_count(message: ModelMessage) -> int:
+    if not isinstance(message, ModelRequest):
+        return 0
+    namespace = (message.metadata or {}).get("__pydantic_ai__")
+    if not isinstance(namespace, dict):
+        return 0
+    count = namespace.get("request_scoped_tail")
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0 or count >= len(message.parts):
+        return 0
+    return count
+
+
+def _part_projection(part: ModelRequestPart, *, bonsai: bool = False) -> Mapping[str, object]:
+    parts = _projection(ModelRequest([part]), bonsai=bonsai)["parts"]
+    return cast("Mapping[str, object]", parts[0]) if parts else {}
+
+
+def _tail_part_matches(candidate_part: ModelRequestPart, tail_part: ModelRequestPart, *, bonsai: bool = False) -> bool:
+    candidate_projection = _part_projection(candidate_part, bonsai=bonsai)
+    tail_projection = _part_projection(tail_part, bonsai=bonsai)
+    candidate_kind = candidate_projection.get("kind")
+    tail_kind = tail_projection.get("kind")
+    return bool(
+        isinstance(candidate_kind, str)
+        and candidate_kind in ("capability-instruction", "system-prompt", "user-prompt")
+        and isinstance(tail_kind, str)
+        and tail_kind in ("system-prompt", "user-prompt")
+        and candidate_projection.get("content") == tail_projection.get("content")
+        and cast("object", getattr(candidate_part, "scope", None)) == cast("object", getattr(tail_part, "scope", None))
+    )
+
+
+def _matches_request_scoped_tail(
+    bound: ModelRequest,
+    tail_count: int,
+    flattened: Sequence[ModelRequestPart],
+    *,
+    bonsai: bool = False,
+) -> bool:
+    if len(flattened) != len(bound.parts):
+        return False
+    base_count = len(bound.parts) - tail_count
+    base_matches = [_part_projection(part, bonsai=bonsai) for part in flattened[:base_count]] == [
+        _part_projection(part, bonsai=bonsai) for part in bound.parts[:base_count]
+    ]
+    tail_matches = all(
+        _tail_part_matches(candidate_part, tail_part, bonsai=bonsai)
+        for candidate_part, tail_part in zip(flattened[base_count:], bound.parts[base_count:], strict=True)
+    )
+    return base_matches and tail_matches
+
+
+def _coalesce_request_scoped_tails(
+    bound_messages: Sequence[ModelMessage],
+    records: Sequence[BoundMessage],
+    candidates: list[ModelMessage],
+    *,
+    bonsai: bool = False,
+) -> list[ModelMessage]:
+    """Rejoin canonical requests that the harness rendered as one request-scoped tail.
+
+    Pydantic AI lowers request-scoped capability parts into trailing
+    SystemPromptPart/UserPromptPart entries on the processed last request and
+    merges adjacent requests. Canonical history keeps the base request and the
+    capability request separate. Recover the bound processed message when its
+    key is absent, so compaction can match the native keyed range.
+    """
+    claimed = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
+    available = [
+        (record, bound_message, count)
+        for record, bound_message in zip(records, bound_messages, strict=True)
+        if record.key not in claimed and (count := _request_scoped_tail_count(bound_message))
+    ]
+    if not available:
+        return candidates
+    result: list[ModelMessage] = []
+    index = 0
+    while index < len(candidates):
+        candidate = candidates[index]
+        if isinstance(candidate, ModelRequest) and not (candidate.metadata or {}).get(DS4_KEY):
+            matched = False
+            for available_index, (record, bound_message, count) in enumerate(available):
+                if not isinstance(bound_message, ModelRequest):
+                    continue
+                flattened: list[ModelRequestPart] = []
+                next_index = index
+                while (
+                    next_index < len(candidates)
+                    and isinstance(next_candidate := candidates[next_index], ModelRequest)
+                    and not (next_candidate.metadata or {}).get(DS4_KEY)
+                ):
+                    flattened.extend(next_candidate.parts)
+                    if len(flattened) > len(bound_message.parts):
+                        break
+                    if len(flattened) == len(bound_message.parts) and _matches_request_scoped_tail(
+                        bound_message, count, flattened, bonsai=bonsai
+                    ):
+                        replacement = deepcopy(bound_message)
+                        metadata = dict(replacement.metadata or {})
+                        metadata[DS4_KEY] = record.key
+                        replacement.metadata = metadata
+                        result.append(replacement)
+                        available.pop(available_index)
+                        index = next_index + 1
+                        matched = True
+                        break
+                    next_index += 1
+                if matched:
+                    break
+            if matched:
+                continue
+        result.append(candidate)
+        index += 1
+    return result
+
+
+def _coalesce_bound_request_merges(
+    bound_messages: Sequence[ModelMessage],
+    records: Sequence[BoundMessage],
+    candidates: list[ModelMessage],
+    *,
+    bonsai: bool = False,
+) -> list[ModelMessage]:
+    """Recover a bound processed merge when canonical history keeps the requests apart.
+
+    Pydantic AI merges adjacent requests in the model view and drops their
+    application keys. The binder then binds that merged request. A later
+    canonical history can still hold the source requests separately. Match the
+    missing bound requirement only when an unkeyed request starts a run whose
+    parts equal that bound request exactly.
+    """
+    bound_keys = {record.key for record in records}
+    candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
+    missing = {
+        record.key: (bound, _projection(bound, bonsai=bonsai)["parts"])
+        for record, bound in zip(records, bound_messages, strict=True)
+        if record.key not in candidate_keys and isinstance(bound, ModelRequest)
+    }
+    if not missing:
+        return candidates
+    result: list[ModelMessage] = []
+    index = 0
+    while index < len(candidates):
+        if not missing:
+            result.extend(candidates[index:])
+            break
+        candidate = candidates[index]
+        matched = False
+        candidate_key = (candidate.metadata or {}).get(DS4_KEY)
+        if isinstance(candidate, ModelRequest) and (not candidate_key or candidate_key not in bound_keys):
+            flattened: list[ModelRequestPart] = []
+            max_parts = max(len(parts) for _, parts in missing.values())
+            for end in range(index, len(candidates)):
+                next_candidate = candidates[end]
+                if not isinstance(next_candidate, ModelRequest):
+                    break
+                next_key = (next_candidate.metadata or {}).get(DS4_KEY)
+                if next_key and next_key in bound_keys:
+                    break
+                flattened.extend(next_candidate.parts)
+                flattened_projection = _projection(ModelRequest(flattened), bonsai=bonsai)["parts"]
+                for key, (bound, bound_projection) in missing.items():
+                    if len(flattened_projection) == len(bound_projection) and flattened_projection == bound_projection:
+                        replacement = deepcopy(bound)
+                        # Keep the canonical parts. The bound copy came through the
+                        # harness's prepared-message pass, which renders typed parts
+                        # such as InstructionDeltaPart into equivalent plain parts.
+                        replacement.parts = deepcopy(flattened)
+                        metadata = dict(replacement.metadata or {})
+                        metadata[DS4_KEY] = key
+                        replacement.metadata = metadata
+                        result.append(replacement)
+                        missing.pop(key)
+                        index = end + 1
+                        matched = True
+                        break
+                    if len(flattened_projection) >= max_parts:
+                        break
+                if matched:
+                    break
+        if not matched:
+            result.append(candidate)
+            index += 1
+    return result
+
+
 class MessageBinder:
     """Longest-valid-prefix binding keyed by persistent message key and content hash.
 
@@ -120,6 +309,13 @@ class MessageBinder:
         self._restored = False
         self._restored_notes: dict[str, list[tuple[str, str | None]]] = {}
 
+    @property
+    def _bonsai(self) -> bool:
+        session = getattr(self, "session", None)
+        engine = getattr(session, "engine", None)
+        info = getattr(engine, "info", None)
+        return bool(getattr(info, "is_bonsai2_9b", False))
+
     def instructions_for_request(
         self,
         messages: Sequence[ModelMessage],
@@ -134,7 +330,7 @@ class MessageBinder:
         scratch._transcript.replace(prefix.tokens, prefix.segments)
         request = deepcopy(message)
         key = _ensure_key(request)
-        self._renderer.append(scratch, request, key, _content_hash(request))
+        self._renderer.append(scratch, request, key, _content_hash(request, bonsai=self._bonsai))
         return TranscriptReplacement(scratch.transcript.tokens, scratch.transcript.segments)
 
     def forget(self) -> None:
@@ -183,6 +379,12 @@ class MessageBinder:
         """
         candidates = self.canonicalize(list(messages))
         _validate(candidates)
+        candidates = _coalesce_bound_request_merges(
+            self._bound_messages, self._records, candidates, bonsai=self._bonsai
+        )
+        candidates = _coalesce_request_scoped_tails(
+            self._bound_messages, self._records, candidates, bonsai=self._bonsai
+        )
         bound = {record.key: index for index, record in enumerate(self._records)}
         recovered = self._recover_unkeyed(candidates)
         adopted = []
@@ -195,7 +397,8 @@ class MessageBinder:
                 index is not None
                 and isinstance(candidate, ModelRequest)
                 and isinstance(bound_message, ModelRequest)
-                and _key_recovery_hash(candidate) == _key_recovery_hash(bound_message)
+                and _key_recovery_hash(candidate, bonsai=self._bonsai)
+                == _key_recovery_hash(bound_message, bonsai=self._bonsai)
             )
             if request_bookkeeping:
                 # 2.79 materializes instruction baselines after the request and
@@ -209,13 +412,16 @@ class MessageBinder:
                 adopted_candidate.metadata = metadata
                 record = self._records[index]
                 if publish and not (
-                    _content_hash(adopted_candidate) == record.content_hash and bound_message.parts == candidate.parts
+                    _content_hash(adopted_candidate, bonsai=self._bonsai) == record.content_hash
+                    and bound_message.parts == candidate.parts
                 ):
                     self._bound_messages[index] = deepcopy(adopted_candidate)
-                    content_hash = _content_hash(adopted_candidate)
+                    content_hash = _content_hash(adopted_candidate, bonsai=self._bonsai)
                     self.session.history.annotate_range(record.start, record.end, {"content_hash": content_hash})
                     self._records[index] = replace(record, content_hash=content_hash)
-            elif index is not None and _content_hash(candidate) != self._records[index].content_hash:
+            elif (
+                index is not None and _content_hash(candidate, bonsai=self._bonsai) != self._records[index].content_hash
+            ):
                 adopted_candidate = deepcopy(self._bound_messages[index])
             elif index is not None:
                 metadata = dict(adopted_candidate.metadata or {})
@@ -239,11 +445,11 @@ class MessageBinder:
         unclaimed: dict[str, list[int]] = {}
         for index, message in enumerate(self._bound_messages):
             if self._records[index].key not in claimed:
-                unclaimed.setdefault(_key_recovery_hash(message), []).append(index)
+                unclaimed.setdefault(_unkeyed_recovery_hash(message, bonsai=self._bonsai), []).append(index)
         unkeyed: dict[str, list[int]] = {}
         for position, candidate in enumerate(candidates):
             if not (candidate.metadata or {}).get(DS4_KEY):
-                unkeyed.setdefault(_key_recovery_hash(candidate), []).append(position)
+                unkeyed.setdefault(_unkeyed_recovery_hash(candidate, bonsai=self._bonsai), []).append(position)
         return {
             position: index
             for content, positions in unkeyed.items()
@@ -335,7 +541,7 @@ class MessageBinder:
         segments: Sequence[SegmentProvenance],
     ) -> None:
         """Validate saved history without installing a native transcript."""
-        prepare_provenance(messages, segments, loaded=None)
+        prepare_provenance(messages, segments, loaded=None, bonsai=self._bonsai)
 
     def restore(
         self,
@@ -356,6 +562,7 @@ class MessageBinder:
             messages,
             segments,
             loaded=len(self.session.transcript),
+            bonsai=self._bonsai,
         )
         self.session.install_segments(prepared.installed)
         self.apply_restore(prepared)
@@ -611,6 +818,7 @@ class MessageBinder:
             live_tokens=self.session.transcript.tokens,
             canonical_messages=canonical_messages,
             plan=plan,
+            bonsai=self._bonsai,
         )
 
     def render_request_view(
@@ -655,7 +863,7 @@ class MessageBinder:
         if response.metadata is None:
             raise AssertionError("_ensure_key must initialize metadata")
         response.metadata[DS4_SOURCE] = "sampled"
-        content_hash = _content_hash(response)
+        content_hash = _content_hash(response, bonsai=self._bonsai)
         segments = self.session.transcript.segments
         prefix_index = max(
             (index for index, segment in enumerate(segments) if segment.kind == "assistant_prefix"),

@@ -84,7 +84,6 @@ def test_prompt_sequence_deep_nesting_reports_path_error(
         ([], "--prompt-sequence-file requires --non-interactive"),
         (["--prompt", "hello"], "not allowed with argument"),
         (["--prompt-file", "prompt.txt"], "not allowed with argument"),
-        (["--ui", "pax"], "--prompt-sequence-file is not supported with --ui pax"),
     ],
 )
 def test_prompt_sequence_rejects_invalid_option_combinations(
@@ -109,6 +108,26 @@ def test_prompt_sequence_rejects_invalid_option_combinations(
 
     assert caught.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_prompt_sequence_accepts_pax_ui_when_launcher_supports_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The local Pax launcher supports sequences in one conversation."""
+    sequence = tmp_path / "prompts.json"
+    sequence.write_text('["first", "second"]', encoding="utf-8")
+    calls: list[tuple[Any, tuple[str, ...]]] = []
+
+    def fake_run_pax(args: Any, *, extension: Any = None, argv: Any = ()) -> int:
+        calls.append((args, tuple(argv)))
+        return 0
+
+    monkeypatch.setattr(agent_cli, "_run_pax", fake_run_pax)
+    code = agent_cli.main(["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence)])
+    assert code == 0
+    assert len(calls) == 1
+    assert calls[0][0].ui == "pax"
 
 
 def test_noninteractive_requires_any_prompt_source(capsys: pytest.CaptureFixture[str]) -> None:

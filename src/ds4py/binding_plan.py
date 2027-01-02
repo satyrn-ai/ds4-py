@@ -77,7 +77,11 @@ def request_instructions(
             parts = _instruction_parts_of(messages, params)
     if not bool(parts):
         return None
-    return "\n\n".join(part.content for part in parts) or None
+    # Loaded capabilities reach the model through history, never the instruction
+    # prefix. Counting them here as well double-counts their blocks once a
+    # compaction keeps them in the message list.
+    prefix = [part for part in parts if params.instruction_visibility_of(part) != "via_history"]
+    return "\n\n".join(part.content for part in prefix) or None
 
 
 @dataclass(frozen=True)
@@ -315,7 +319,7 @@ def _append_notes(
     if builder.preview is not None:
         notes.extend(builder.preview.notes(preceding))
     for text, subtype in notes:
-        tokens = PromptBuilder(state.session.engine).message(builder.scratch.transcript.tokens, "system", "\n" + text)
+        tokens = PromptBuilder(state.session.engine).note(builder.scratch.transcript.tokens, text)
         meta = {"text": text}
         if bool(subtype):
             meta["subtype"] = subtype
@@ -388,6 +392,22 @@ def _hermes_rewrite_index(
     return None
 
 
+def _bonsai_last_query_index(messages: Sequence[ModelMessage]) -> int:
+    from ds4py.message_rendering import user_prompt_text  # noqa: PLC0415 - Avoid a module import cycle.
+
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if not isinstance(part, UserPromptPart):
+                continue
+            content = user_prompt_text(part).strip()
+            if not (content.startswith("<tool_response>") and content.endswith("</tool_response>")):
+                return index
+    return len(messages) - 1
+
+
 def _append_message(
     state: BindingState,
     builder: _BoundaryBuilder,
@@ -401,12 +421,18 @@ def _append_message(
     if isinstance(message, ModelRequest):
         _append_notes(state, builder, key, candidates[: index + 1])
     retain_reasoning = _retains_reasoning(candidates, index)
+    after_last_query = (
+        state.session.engine.info.is_bonsai2_9b
+        and isinstance(message, ModelResponse)
+        and index > _bonsai_last_query_index(candidates)
+    )
     message_start, end = state.renderer.append(
         builder.scratch,
         message,
         key,
         content_hash,
         retain_reasoning=retain_reasoning,
+        bonsai_after_last_query=after_last_query,
     )
     builder.records.append(BoundMessage(key, content_hash, message_start, end))
     builder.bound.append(message)
@@ -440,7 +466,12 @@ def plan_transition(
     candidates = list(prepared.candidates)
     _validate(candidates)
     _validate_feedback_ownership(candidates)
-    keyed = keyed_messages(candidates, state.records)
+    keyed = keyed_messages(
+        candidates,
+        state.records,
+        state.bound_messages,
+        bonsai=state.session.engine.info.is_bonsai2_9b,
+    )
     preview = provider.preview() if provider is not None else None
     restored = {key: list(notes) for key, notes in state.restored_notes.items()}
     scratch = ScratchSession(state.session.engine)

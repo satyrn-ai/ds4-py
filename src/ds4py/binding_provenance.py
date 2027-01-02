@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -12,7 +13,10 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict, TypeIs, cast
 from uuid import uuid4
 
 from pydantic_ai.messages import (
+    CapabilityLoadDeltaPart,
+    CompactionPart,
     InstructionBaselinePart,
+    InstructionCapabilityPart,
     InstructionDeltaPart,
     InstructionPart,
     ModelMessagesTypeAdapter,
@@ -28,11 +32,17 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
-from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import is_framework_added_part, is_legacy_retry_prompt, retry_feedback_wire_parts
 from ds4py.engine.transcript import Segment, validate_segment_coverage
-from ds4py.errors import EngineError, VisionUnsupported
+from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
-from ds4py.message_rendering import stable_text
+from ds4py.message_rendering import (
+    CONVERSATION_SUMMARY_CLOSE,
+    CONVERSATION_SUMMARY_OPEN,
+    compaction_summary_parts,
+    stable_text,
+    user_prompt_text,
+)
 
 if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage
@@ -55,6 +65,26 @@ class _MessageProjection(TypedDict):
     kind: str
     parts: list[_ProjectionPart]
     instructions: NotRequired[str]
+
+
+_CLEARED_NOTE_METADATA = "pydantic-ai-harness.compaction.cleared-results.v1"
+_CLEARED_NOTE_RE = re.compile(
+    r"\d+ earlier tool results? (?:was|were) cleared to save context\. "
+    r"Call the tool again if you need its result\."
+)
+
+
+def _is_cleared_tool_results_part(part: object) -> bool:
+    return (
+        isinstance(part, CompactionPart)
+        and part.kind == "truncation"
+        and isinstance(part.metadata, Mapping)
+        and _CLEARED_NOTE_METADATA in part.metadata
+    )
+
+
+def _cleared_note_normalized(content: str) -> str:
+    return _CLEARED_NOTE_RE.sub("<cleared tool results>", content)
 
 
 @dataclass(frozen=True)
@@ -116,17 +146,119 @@ def _json_safe_content(value: object) -> object:
     return value
 
 
-def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:
+def _retry_feedback_projection(
+    original: object,
+    part: Mapping[str, object],
+    raw_legacy: object,
+) -> _ProjectionPart:
+    """Project retry feedback by its prepared wire form, preserving legacy snapshots."""
+    content = stable_text(_json_safe_content(part["content"]))
+    if isinstance(raw_legacy, Mapping):
+        tool_name = raw_legacy.get("tool_name")
+        tool_call_id = raw_legacy.get("tool_call_id")
+        if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
+            return {
+                "kind": "retry-prompt",
+                "name": cast("str", tool_name),
+                "content": content,
+                "id": tool_call_id,
+            }
+    if isinstance(original, RetryFeedbackPart):
+        wire_kind, wire_text = retry_feedback_wire_parts(original)
+        return {"kind": wire_kind, "content": wire_text}
+    return {"kind": "retry-feedback", "content": content}
+
+
+_CONTEXT_BLOCK_RE = re.compile(r'<pyai:context id="[^"]+">\n(.*?)\n</pyai:context>', re.DOTALL)
+_CONTEXT_NOTE = "\nA later <pyai:context> element with the same id replaces the earlier one and stays in effect until replaced again."
+
+
+def _normalized_instructions(instructions: str, *, bonsai: bool = False) -> str:
+    """Fold Pydantic's rendered context wrappers back to authored instruction text."""
+    if not bonsai:
+        return instructions
+    note = _CONTEXT_NOTE
+    text = instructions.removesuffix(note).strip() if instructions.endswith(note) else instructions
+    blocks = [match.group(1) for match in _CONTEXT_BLOCK_RE.finditer(text)]
+    if not blocks or _CONTEXT_BLOCK_RE.sub("", text).strip():
+        return instructions
+    return "\n\n".join(blocks)
+
+
+def _projection_instruction_part(
+    part: Mapping[str, object],
+    original: object,
+    *,
+    bonsai: bool,
+) -> _ProjectionPart | None:
+    kind = part["part_kind"]
+    content = part.get("content")
+    if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
+        return {"kind": cast("str", kind), "content": _json_safe_content(content)}
+    if kind == "instruction-delta":
+        if isinstance(original, InstructionDeltaPart):
+            rendered = (
+                f"<system>{original.render(inline_system=False)}</system>"
+                if bonsai
+                else original.render(inline_system=True)
+            )
+        else:
+            rendered = content
+        return {
+            "kind": "user-prompt" if bonsai else "system-prompt",
+            "content": _json_safe_content(rendered),
+        }
+    if kind == "capability" and cast("Mapping[str, object]", part.get("rendering") or {}).get("voice") == "instruction":
+        capability_content = (
+            f"<system>{stable_text(original.model_content())}</system>"
+            if bonsai and isinstance(original, InstructionCapabilityPart)
+            else content
+        )
+        return {
+            "kind": "user-prompt" if bonsai else "system-prompt",
+            "content": _json_safe_content(capability_content),
+        }
+    return None
+
+
+def _projection(
+    message: ModelMessage,
+    *,
+    legacy: bool = False,
+    normalize_cleared: bool = False,
+    bonsai: bool = False,
+) -> _MessageProjection:
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
-        projected["instructions"] = message.instructions
+        projected["instructions"] = _normalized_instructions(message.instructions, bonsai=bonsai)
     raw_legacy = (message.metadata or {}).get(DS4_LEGACY_RETRY) if legacy else None
     legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
     for index, part in enumerate(dumped["parts"]):
+        original = message.parts[index]
+        if is_framework_added_part(original) or isinstance(original, CapabilityLoadDeltaPart):
+            continue
         kind = part["part_kind"]
-        if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
-            projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
+        if isinstance(original, CompactionPart):
+            _, note = compaction_summary_parts(original)
+            content = original.content or ""
+            if normalize_cleared and _is_cleared_tool_results_part(original):
+                content = _cleared_note_normalized(content)
+            projected["parts"].append(
+                {
+                    "kind": "user-prompt",
+                    "content": [
+                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_OPEN, "metadata": None},
+                        {"kind": "text-content", "content": content, "metadata": None},
+                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_CLOSE, "metadata": None},
+                    ],
+                }
+            )
+            projected["parts"].append({"kind": "system-prompt", "content": note})
+            continue
+        instruction_part = _projection_instruction_part(part, original, bonsai=bonsai)
+        if instruction_part is not None:
+            projected["parts"].append(instruction_part)
         elif kind == "tool-call":
             item: _ProjectionPart = {
                 "kind": kind,
@@ -155,17 +287,7 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
                 result["retried"] = True
             projected["parts"].append(result)
         elif kind == "retry-feedback":
-            content = stable_text(_json_safe_content(part["content"]))
-            raw = legacy_by_index.get(str(index))
-            if isinstance(raw, Mapping):
-                tool_name = raw.get("tool_name")
-                tool_call_id = raw.get("tool_call_id")
-                if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
-                    projected["parts"].append(
-                        {"kind": "retry-prompt", "name": tool_name, "content": content, "id": tool_call_id}
-                    )
-                    continue
-            projected["parts"].append({"kind": kind, "content": content})
+            projected["parts"].append(_retry_feedback_projection(original, part, legacy_by_index.get(str(index))))
     return projected
 
 
@@ -204,6 +326,9 @@ def ensure_message_keys(messages: Sequence[ModelMessage]) -> None:
 def keyed_messages(
     messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
+    bound_messages: Sequence[ModelMessage] | None = None,
+    *,
+    bonsai: bool = False,
 ) -> list[tuple[str, str]]:
     """Pair each message with its key and content hash.
 
@@ -215,9 +340,16 @@ def keyed_messages(
     """
     keyed = []
     for index, message in enumerate(messages):
-        content_hash = _content_hash(message)
+        content_hash = _content_hash(message, bonsai=bonsai)
         key = (message.metadata or {}).get(DS4_KEY)
-        if key is None and index < len(records) and records[index].content_hash == content_hash:
+        if (key is None and index < len(records) and records[index].content_hash == content_hash) or (
+            key is None
+            and index < len(records)
+            and bound_messages is not None
+            and index < len(bound_messages)
+            and _unkeyed_recovery_hash(message, bonsai=bonsai)
+            == _unkeyed_recovery_hash(bound_messages[index], bonsai=bonsai)
+        ):
             key = records[index].key
             metadata = dict(message.metadata or {})
             metadata[DS4_KEY] = key
@@ -228,23 +360,30 @@ def keyed_messages(
     return keyed
 
 
-def _content_hash(message: ModelMessage) -> str:
-    return _digest(_projection(message))
+def _content_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
+    return _digest(_projection(message, bonsai=bonsai))
 
 
-def _legacy_content_hash(message: ModelMessage) -> str:
+def _legacy_content_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
     """Reconstruct a pre-2.79 retry hash only for saved-provenance verification."""
-    return _digest(_projection(message, legacy=True))
+    return _digest(_projection(message, legacy=True, bonsai=bonsai))
 
 
-def message_content_hash(message: ModelMessage) -> str:
+def message_content_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
     """Return the canonical content hash without changing the message."""
-    return _content_hash(message)
+    return _content_hash(message, bonsai=bonsai)
 
 
-def _key_recovery_hash(message: ModelMessage) -> str:
+def _key_recovery_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
     """Match processed copies that gained request instructions but lost their key."""
-    projection = _projection(message)
+    projection = _projection(message, bonsai=bonsai)
+    projection.pop("instructions", None)
+    return _digest(projection)
+
+
+def _unkeyed_recovery_hash(message: ModelMessage, *, bonsai: bool = False) -> str:
+    """Match unkeyed copies whose cleared-tool-results count changed in place."""
+    projection = _projection(message, normalize_cleared=True, bonsai=bonsai)
     projection.pop("instructions", None)
     return _digest(projection)
 
@@ -253,14 +392,17 @@ def _validate(messages: Sequence[ModelMessage]) -> None:
     for message in messages:
         parts = message.parts
         for part in parts:
-            if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
-                raise VisionUnsupported("image input requires M5 vision support")
+            if isinstance(part, UserPromptPart):
+                user_prompt_text(part)
             if isinstance(message, ModelRequest) and not (
                 isinstance(
                     part,
                     (
+                        CapabilityLoadDeltaPart,
                         SystemPromptPart,
+                        CompactionPart,
                         InstructionPart,
+                        InstructionCapabilityPart,
                         InstructionBaselinePart,
                         InstructionDeltaPart,
                         UserPromptPart,
@@ -326,6 +468,7 @@ def prepare_provenance(  # noqa: C901, PLR0912, PLR0915 - Restore validation cov
     segments: Sequence[Segment | SegmentProvenance],
     *,
     loaded: int | None,
+    bonsai: bool = False,
 ) -> PreparedProvenance:
     """Validate saved provenance against a snapshot and copy the state to install.
 
@@ -393,9 +536,9 @@ def prepare_provenance(  # noqa: C901, PLR0912, PLR0915 - Restore validation cov
         if position <= previous:
             raise EngineError(f"the save record message key {key!r} is out of snapshot order")
         message = snapshot[position]
-        content_hash = _content_hash(message)
+        content_hash = _content_hash(message, bonsai=bonsai)
         saved_hash = hashes[key]
-        if content_hash != saved_hash and _legacy_content_hash(message) != saved_hash:
+        if content_hash != saved_hash and _legacy_content_hash(message, bonsai=bonsai) != saved_hash:
             raise EngineError(f"the save record content hash for message key {key!r} does not match the snapshot")
         records.append(BoundMessage(key, saved_hash, ranges[key][0], ranges[key][1]))
         bound_messages.append(message)
@@ -408,7 +551,9 @@ def prepare_provenance(  # noqa: C901, PLR0912, PLR0915 - Restore validation cov
     )
 
 
-def _canonical_identities(messages: Sequence[ModelMessage]) -> dict[str, tuple[ModelMessage, str]]:
+def _canonical_identities(
+    messages: Sequence[ModelMessage], *, bonsai: bool = False
+) -> dict[str, tuple[ModelMessage, str]]:
     validate_messages(messages)
     identities: dict[str, tuple[ModelMessage, str]] = {}
     for message in messages:
@@ -419,18 +564,20 @@ def _canonical_identities(messages: Sequence[ModelMessage]) -> dict[str, tuple[M
             raise EngineError("canonical message keys must be non-empty strings")
         if key in identities:
             raise EngineError(f"canonical snapshot has duplicate message key {key!r}")
-        identities[key] = (message, message_content_hash(message))
+        identities[key] = (message, message_content_hash(message, bonsai=bonsai))
     return identities
 
 
-def validate_canonical_snapshot(messages: Sequence[ModelMessage]) -> None:
+def validate_canonical_snapshot(messages: Sequence[ModelMessage], *, bonsai: bool = False) -> None:
     """Validate canonical schema, media, and stable key identity without token segments."""
-    _canonical_identities(messages)
+    _canonical_identities(messages, bonsai=bonsai)
 
 
 def _request_view_identity(
     message: ModelMessage,
     canonical: Mapping[str, tuple[ModelMessage, str]],
+    *,
+    bonsai: bool = False,
 ) -> RequestViewMessageProvenance:
     metadata = message.metadata or {}
     key = metadata.get(DS4_KEY)
@@ -458,7 +605,7 @@ def _request_view_identity(
         raise EngineError("an unmarked view message must not have a canonical target")
 
     identity = canonical.get(key)
-    if identity is None or identity[1] != message_content_hash(message):
+    if identity is None or identity[1] != message_content_hash(message, bonsai=bonsai):
         raise EngineError("an unmarked view message must resolve to canonical content with the same key and hash")
     return RequestViewMessageProvenance(key, key, None)
 
@@ -469,9 +616,10 @@ def prepare_request_view_provenance(
     request_view: Sequence[ModelMessage],
     segments: Sequence[Segment | SegmentProvenance],
     loaded: int | None,
+    bonsai: bool = False,
 ) -> PreparedRequestViewProvenance:
     """Validate a view against its token records and full canonical snapshot."""
-    canonical = _canonical_identities(canonical_messages)
-    prepared = prepare_provenance(request_view, segments, loaded=loaded)
-    identities = tuple(_request_view_identity(message, canonical) for message in request_view)
+    canonical = _canonical_identities(canonical_messages, bonsai=bonsai)
+    prepared = prepare_provenance(request_view, segments, loaded=loaded, bonsai=bonsai)
+    identities = tuple(_request_view_identity(message, canonical, bonsai=bonsai) for message in request_view)
     return PreparedRequestViewProvenance(prepared, identities)

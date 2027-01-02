@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ds4py._native.protocol import EngineInfo
 from ds4py._native.rng import rng_state
 
@@ -51,6 +53,52 @@ class SamplingPolicy:
             seed=seed,
             presence_penalty=0.0 if presence_penalty is None else presence_penalty,
         )
+
+
+@dataclass(frozen=True)
+class NativeSamplingArguments:
+    """Exact sampler arguments passed for one native sampling call."""
+
+    call: str
+    temperature: float
+    top_k: int
+    top_p: float
+    min_p: float
+
+
+@dataclass(frozen=True)
+class SamplingDecision:
+    """Immutable per-token effective sampling evidence from one sample call."""
+
+    token_position: int
+    round_token_index: int
+    token_id: int | None
+    model_family: str
+    model_name: str
+    is_bonsai2_9b: bool
+    is_qwen4: bool
+    is_qwen4_35b: bool
+    is_mellum: bool
+    think_mode: int | None
+    in_think: bool
+    think_tokens: int
+    tool_parser_state: str | None
+    parser_wants_structural_greedy: bool
+    param_close_prefix: bool | None
+    requested_policy: SamplingPolicy
+    resolved_policy: SamplingPolicy
+    effective_policy: SamplingPolicy
+    override_reason: str | None
+    presence_penalty: float
+    presence_penalty_active: bool
+    presence_penalty_initialized: bool
+    presence_penalty_resumed: bool
+    presence_penalty_supported: bool | None
+    native_arguments: NativeSamplingArguments
+    sampling_implementation_path: str
+
+
+type SamplingObserver = Callable[[SamplingDecision], None]
 
 
 class Rng:

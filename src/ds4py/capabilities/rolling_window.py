@@ -223,6 +223,7 @@ class RollingWindow(ContextStrategy):
             request_view=state.request_view,
             segments=self.binder.export_segments(),
             loaded=None,
+            bonsai=self.binder.session.engine.info.is_bonsai2_9b,
         )
         frontier = derive_frontier(state.canonical_messages, prepared, restore_boundary="forked")
         state.selection = None if frontier is None else SelectionState(frontier, None)

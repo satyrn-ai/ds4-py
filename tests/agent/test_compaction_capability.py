@@ -2,23 +2,31 @@
 
 import asyncio
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
+from pydantic_ai import Agent, UsageLimits
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
+    InstructionCapabilityPart,
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    OperatorSource,
+    OperatorText,
     RetryFeedbackPart,
     RetryInfo,
+    SystemPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai_harness.wrap_up_at_limits import WrapUpAtLimits, wrapped_up_by
 from test_context_strategy import RecordingOwner, _tool_agent, fake_engine, prepared_tool_binder
 
 import ds4py
@@ -26,13 +34,16 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
+from ds4py.binding_provenance import prepare_provenance
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
-from ds4py.capabilities.context import ContextRequest, RoomResult
+from ds4py.capabilities.context import TOOL_RESULT_DOES_NOT_FIT, ContextRequest, RoomResult
 from ds4py.capabilities.system_notes import DS4SystemNotes
 from ds4py.context_paging.history import ModelTurnHistoryItem, project_history
 from ds4py.engine.lifecycle import SessionEvent
+from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import EngineError
+from ds4py.model import DS4Model
 
 
 def script(prompt: Any, generated: Any) -> int:
@@ -70,6 +81,304 @@ def test_mellum_compaction_refuses_without_changing_live_history() -> None:
         room = asyncio.run(compactor.make_room(messages, ContextRequest(1, "tool_result")))
         assert not room.made_room
         assert messages == previous_messages and session.transcript.tokens == before
+
+
+@dataclass(kw_only=True)
+class _WrapUpPart(InstructionCapabilityPart, namespace="test_compaction", name="wrap_up"):
+    pass
+
+
+class _DeferredSkill(AbstractCapability[Any]):
+    def __init__(self, capability_id: str, size: int) -> None:
+        self.id = capability_id
+        self.defer_loading = True
+        self._text = (capability_id + " instruction line. ") * max(
+            1, size // len(capability_id + " instruction line. ")
+        )
+
+    @override
+    def get_instructions(self) -> str:
+        return self._text
+
+
+def _deferred_skill_script(actions: list[str]) -> Any:
+    marker = tuple(tokenize_rendered("Internal ds4-agent context compaction request."))
+    rounds = [tuple(tokenize_rendered(action)) for action in actions]
+    state = {"round": 0}
+
+    def script(prompt: Any, generated: Any) -> int:
+        if any(tuple(prompt[index : index + len(marker)]) == marker for index in range(len(prompt))):
+            summary = b"durable state"
+            return summary[len(generated)] + 1 if len(generated) < len(summary) else FAKE_EOS
+        tokens = rounds[min(state["round"], len(rounds) - 1)]
+        if len(generated) < len(tokens):
+            return tokens[len(generated)]
+        state["round"] += 1
+        return FAKE_EOS
+
+    return script
+
+
+async def _run_deferred_skill_agent(
+    filler: int, result_size: int, *, bonsai: bool = False
+) -> tuple[Any, MessageBinder, list[SessionEvent]]:
+    capabilities = [_DeferredSkill("cap0", 800), _DeferredSkill("cap1", 5000), _DeferredSkill("cap2", 2400)]
+    raw_load = [
+        f"<tool_call>\n<function=load_capability>\n<parameter=id>\ncap{index}\n</parameter>\n</function>\n</tool_call>"
+        for index in range(3)
+    ]
+    raw_ping = "<tool_call>\n<function=ping_big>\n</function>\n</tool_call>"
+    actions = [raw_load[0], raw_load[1], raw_ping, raw_load[2], "done"]
+    info = replace(
+        FakeNative()._info,
+        family="qwen",
+        is_qwen4=True,
+        is_bonsai2_9b=bonsai,
+        model_id=10 if bonsai else 0,
+    )
+    native = FakeNative(info=info, script=_deferred_skill_script(actions))
+    with ds4py.open("f.gguf", ctx=20480, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+        owner = LLMCompaction(binder)
+        model.context_owner = owner
+        events: list[SessionEvent] = []
+        session.on_event(events.append, kinds={"before_compact", "compacted", "compaction_finished"})
+        agent: Agent[Any, str] = Agent(model, capabilities=[owner, *capabilities])
+
+        @agent.tool_plain
+        def ping_big() -> str:
+            return "y" * result_size
+
+        result = await agent.run("x" * filler)
+        return result, binder, events
+
+
+def test_pending_loaded_instruction_is_counted_once_after_compaction() -> None:
+    result, binder, events = asyncio.run(_run_deferred_skill_agent(filler=5000, result_size=6000))
+
+    assert result.output == "done"
+    assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
+    assert binder.records()
+
+
+def test_bonsai_capability_reload_and_compaction_preserve_bound_history() -> None:
+    result, binder, events = asyncio.run(_run_deferred_skill_agent(filler=5000, result_size=6000, bonsai=True))
+
+    assert result.output == "done"
+    assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
+    prepared = prepare_provenance(
+        result.all_messages(),
+        binder.export_segments(),
+        loaded=None,
+        bonsai=True,
+    )
+    assert prepared.records == binder.records()
+    assert all(record.key for record in prepared.records)
+
+
+def test_unfit_pending_load_capability_rejects_with_a_failed_tool_return() -> None:
+    result, _, events = asyncio.run(_run_deferred_skill_agent(filler=500, result_size=11500))
+
+    assert result.output == "done"
+    returns = [
+        part
+        for message in result.all_messages()
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart) and part.tool_name == "load_capability"
+    ]
+    rejected = returns[-1]
+    assert type(rejected) is ToolReturnPart
+    assert rejected.content == TOOL_RESULT_DOES_NOT_FIT
+    assert rejected.outcome == "failed"
+    assert events[-1].payload == {"reason": "tool_result", "outcome": "noop"}
+    ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(result.all_messages()))
+
+
+def test_reloaded_loaded_instructions_do_not_duplicate_after_compaction() -> None:
+    def raw_tool_call(name: str, parameter: tuple[str, str] | None = None) -> str:
+        params = "" if parameter is None else f"<parameter={parameter[0]}>\n{parameter[1]}\n</parameter>\n"
+        return f"<tool_call>\n<function={name}>\n{params}</function>\n</tool_call>"
+
+    capabilities = [_DeferredSkill("using-superpowers", 800), _DeferredSkill("executing-plans", 5000)]
+    actions = [
+        raw_tool_call("load_capability", ("id", "using-superpowers")),
+        raw_tool_call("handoff_status"),
+        raw_tool_call("load_capability", ("id", "executing-plans")),
+        raw_tool_call("read_file", ("path", "plan.md")),
+        raw_tool_call("shell", ("command", "task-start")),
+        raw_tool_call("read_file", ("path", "brief.md")),
+        raw_tool_call("read_file", ("path", "models.py")),
+        raw_tool_call("read_file", ("path", "tests.md")),
+        raw_tool_call("load_capability", ("id", "using-superpowers")),
+        raw_tool_call("load_capability", ("id", "executing-plans")),
+        raw_tool_call("bash", ("command", "echo hi")),
+        "done",
+    ]
+    info = replace(FakeNative()._info, family="qwen", is_qwen4=True)
+    native = FakeNative(info=info, script=_deferred_skill_script(actions))
+
+    async def scenario() -> None:
+        with ds4py.open("f.gguf", ctx=20480, think=ThinkMode.NONE, native=native) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+            owner = LLMCompaction(binder)
+            model.context_owner = owner
+            events: list[SessionEvent] = []
+            session.on_event(events.append, kinds={"before_compact", "compacted", "compaction_finished"})
+            agent: Agent[Any, str] = Agent(
+                model,
+                capabilities=[owner, *capabilities],
+                instructions="s" * 4000,
+            )
+
+            @agent.tool_plain
+            def handoff_status() -> str:
+                return "resolved"
+
+            @agent.tool_plain
+            def shell(command: str) -> str:
+                del command
+                return "base: abc"
+
+            @agent.tool_plain
+            def read_file(path: str) -> str:
+                return {
+                    "plan.md": "p" * 3000,
+                    "brief.md": "b" * 3000,
+                    "models.py": "m" * 400,
+                    "tests.md": "t" * 1600,
+                }[path]
+
+            result = await agent.run("x" * 1000)
+
+        assert result.output == "done"
+        assert any(event.kind == "compacted" and event.payload["reason"] == "threshold" for event in events)
+
+    asyncio.run(scenario())
+
+
+def test_compaction_handles_instruction_capability_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        messages: list[ModelMessage] = [
+            user("old " * 500),
+            ModelResponse([TextPart("old answer")]),
+            ModelRequest(
+                [
+                    _WrapUpPart(
+                        content=OperatorText("Wrap up now."),
+                        source=OperatorSource(),
+                        scope="request",
+                    ),
+                    UserPromptPart("recent"),
+                ]
+            ),
+            ModelResponse([TextPart("answer")]),
+        ]
+        binder.prepare(messages)
+
+        result = asyncio.run(LLMCompaction(binder).compact_messages(messages, reason="manual"))
+
+        assert result.summary == "durable state"
+        assert result.dropped == 2
+        assert result.kept == 2
+
+
+def test_compaction_after_wrap_up_limit_keeps_bound_history() -> None:
+    async def scenario() -> None:
+        with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+            model.context_owner = LLMCompaction(binder)
+            agent: Agent[Any, str] = Agent(model, capabilities=[WrapUpAtLimits()])
+            first = await agent.run("old " * 500, usage_limits=UsageLimits(request_limit=10))
+            second = await agent.run(
+                "second",
+                message_history=first.all_messages(),
+                usage_limits=UsageLimits(request_limit=1),
+            )
+            messages = list(second.all_messages())
+            assert wrapped_up_by(messages) == "request_limit"
+
+            result = await LLMCompaction(binder).compact_messages(messages, reason="manual")
+
+            assert result.dropped >= 2
+            assert result.kept >= 1
+            assert any(
+                isinstance(message, ModelRequest)
+                and any(
+                    isinstance(part, (SystemPromptPart, InstructionCapabilityPart))
+                    and "budget allows only" in str(getattr(part, "content", ""))
+                    for part in message.parts
+                )
+                for message in messages
+            )
+            third = await agent.run(
+                "third",
+                message_history=messages,
+                usage_limits=UsageLimits(request_limit=10),
+            )
+            assert third.output == "durable state"
+
+    asyncio.run(scenario())
+
+
+def test_compaction_after_loop_detector_nudge_keeps_bound_history() -> None:
+    from pydantic_ai_harness import DetectLoops
+    from pydantic_ai_harness.detect_loops import LoopNudgePart
+
+    raw_call = "<tool_call>\n<function=shell>\n<parameter=command>\npytest -q\n</parameter>\n</function>\n</tool_call>"
+    rounds = [tuple(tokenize_rendered(raw_call))] * 4 + [tuple(tokenize_rendered("durable state"))]
+    state = {"round": 0}
+
+    def nudge_script(prompt: Any, generated: Any) -> int:
+        tokens = rounds[min(state["round"], len(rounds) - 1)]
+        if len(generated) < len(tokens):
+            return tokens[len(generated)]
+        state["round"] += 1
+        return FAKE_EOS
+
+    async def scenario() -> None:
+        info = replace(
+            FakeNative()._info,
+            family="qwen",
+            is_qwen4=True,
+        )
+        with ds4py.open(
+            "f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(info=info, script=nudge_script)
+        ) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+            model.context_owner = LLMCompaction(binder)
+            agent: Agent[Any, str] = Agent(model, capabilities=[DetectLoops(action="nudge")])
+
+            @agent.tool_plain
+            def shell(command: str) -> str:
+                del command
+                return "same failure"
+
+            result = await agent.run("go", usage_limits=UsageLimits(request_limit=10))
+            messages = list(result.all_messages())
+            assert any(
+                isinstance(part, LoopNudgePart)
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+            )
+
+            compaction = await LLMCompaction(binder).compact_messages(messages, reason="manual")
+            assert compaction.dropped == 0
+            assert compaction.kept == len(messages)
+
+    asyncio.run(scenario())
 
 
 def test_compaction_rewrites_live_history_and_continues_without_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:

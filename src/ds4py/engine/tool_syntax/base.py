@@ -286,7 +286,12 @@ def make_parser(info: EngineInfo) -> ToolParser:
     if info.is_qwen4:
         from .qwen import Qwen  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
-        return Qwen(structural_greedy=not info.is_qwen4_35b)
+        # Bonsai 2 9B follows its resolved sampling contract through tool
+        # generation. Bonsai 2.5 and Qwen3.5 keep structural greedy. Qwen4-35B
+        # intentionally samples tool syntax. Other Qwen4 variants keep their
+        # existing policy.
+        structural_greedy = not (info.is_qwen4_35b or info.is_bonsai2_9b)
+        return Qwen(structural_greedy=structural_greedy)
     if info.is_glm_dsa:
         from .glm import Glm  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 

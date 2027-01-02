@@ -29,6 +29,7 @@ class StopClass(IntEnum):
 
 
 THINK_LEVEL_BASE = 1000
+MODEL_VARIANT_BONSAI2_9B = 10
 BACKENDS = {"metal": 0, "cuda": 1, "rocm": 1, "cpu": 2}
 
 
@@ -107,6 +108,7 @@ class EngineInfo:
     mtp_exact_sampling: bool = False
     has_speculative: bool = False
     has_qwen4_sampling_defaults: bool = False
+    is_bonsai2_9b: bool = False
 
 
 def family_of(*, deepseek41: bool, glm: bool, qwen: bool, mellum: bool = False) -> str:

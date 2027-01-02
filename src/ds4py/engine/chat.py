@@ -143,6 +143,8 @@ def run_round(
                     control=control,
                     resume=resuming,
                     decode_step=session._decode_step,
+                    resolved_sampling=session.engine.sampling_defaults,
+                    sampling_observer=session._sampling_observer,
                 ),
                 pause_on_reserve=True,
             )
@@ -192,7 +194,7 @@ def append_system_note(
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
-        tokens = builder.message(history.transcript.tokens, "system", "\n" + text)
+        tokens = builder.note(history.transcript.tokens, text)
         meta: dict[str, str] = {"text": text}
         if bool(subtype):
             meta["subtype"] = subtype

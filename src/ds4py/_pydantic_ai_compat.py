@@ -13,7 +13,7 @@ from ds4py.message_metadata import DS4_LEGACY_RETRY
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from pydantic_ai.messages import ModelMessage, ModelRequestPart
+    from pydantic_ai.messages import InstructionPart, ModelMessage, ModelRequest, ModelRequestPart
 
 
 class LegacyRetryPromptPart(Protocol):
@@ -34,6 +34,34 @@ def is_legacy_retry_prompt(value: object) -> TypeIs[LegacyRetryPromptPart]:
 def is_framework_feedback(value: object) -> TypeIs[ToolReturnPart | RetryFeedbackPart | LegacyRetryPromptPart]:
     """Match tool results and output retries that continue a model turn."""
     return isinstance(value, (ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(value)
+
+
+def is_framework_added_part(part: object) -> bool:
+    """Whether Pydantic AI added a transient framing part to a prepared request."""
+    from pydantic_ai.models import _FrameworkAdded  # noqa: PLC0415
+
+    return isinstance(part, _FrameworkAdded)
+
+
+def record_loaded_instruction_history(
+    messages: list[ModelMessage],
+    loaded_parts: Sequence[InstructionPart],
+    targets: Sequence[ModelRequest],
+) -> None:
+    """Record the history-delivered instruction changes for the next model request."""
+    from pydantic_ai._instructions import update_loaded_instruction_history  # noqa: PLC0415
+
+    update_loaded_instruction_history(messages, loaded_parts, targets, history=messages)
+
+
+def retry_feedback_wire_parts(part: RetryFeedbackPart) -> tuple[str, str]:
+    """Return the projection kind and text Pydantic AI prepares for retry feedback."""
+    from pydantic_ai.models import _retry_feedback_speaks_for_the_harness  # noqa: PLC0415
+
+    text = part.model_response()
+    if _retry_feedback_speaks_for_the_harness(part):
+        return "system-prompt", text
+    return "user-prompt", text
 
 
 def legacy_retry_prompt(
@@ -81,8 +109,10 @@ def preserve_legacy_retry_metadata(messages: Sequence[ModelMessage], raw_message
 
 __all__ = [
     "LegacyRetryPromptPart",
+    "is_framework_added_part",
     "is_framework_feedback",
     "is_legacy_retry_prompt",
     "legacy_retry_prompt",
     "preserve_legacy_retry_metadata",
+    "retry_feedback_wire_parts",
 ]
