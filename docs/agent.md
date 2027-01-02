@@ -92,6 +92,17 @@ only `read`, `bash`, `edit`, and `write`. Pi mode omits `ask_user`, skills tools
 background command tools, and `read_tool_result`. With `--read-only`, Pi mode
 exposes only `read`.
 
+In Pax, the native profile also adds the hosted ds4py shell tool named
+`run_command`. This keeps the explicit native workspace contract
+`read_file,write_file,edit_file,run_command` reachable beside Pax's own
+`shell` tool. The explicit allowlist filters out tools that it does not name.
+
+The runtime writes compact `request_evidence`, `response_evidence`,
+`context_selection`, and `context_policy_effective` session events. They record
+the ordered tool definitions, prompt shape, response reasoning and text sizes,
+context view changes, and effective context limits without storing full
+payload text.
+
 ## Store and restore sessions
 
 `DS4PY_HOME` selects the storage directory. The default is `~/.ds4py`. The

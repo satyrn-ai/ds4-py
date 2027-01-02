@@ -377,10 +377,27 @@ uv run ds4py agent --context-strategy rolling \
 ```
 
 `--context-token-budget` and `--context-trim-to` accept positive integers.
-Rolling selection opens the native session with `ctx=min(--ctx, token_budget)`,
-even when paging starts disabled. This reserves the smaller native window so a
-later enable needs no native resize. On/off commands never resize a live
-session. The raw engine CLI does not have these agent flags.
+Pax accepts the same options. Pax does not allow `--trust-project-settings`.
+
+The engine context capacity is separate from the rolling policy. The engine
+opens with the requested `--ctx` capacity. The rolling trigger is the requested
+token budget capped by the model request limit. The model request limit is the
+engine capacity minus the one-token response reserve. The retained context
+target is the requested trim target, scaled when the trigger is capped by the
+capacity. Rolling selection does not reduce the opened engine capacity. This
+keeps the engine capacity measurement independent from rolling-window policy.
+
+The historical experimental configuration is a 48,000-token trigger and a
+30,000-token retained target with a 61,440-token engine capacity. The policy
+emits `context_policy_effective` with the requested and effective trigger,
+target, capacity, and reserve values. Each selected request emits
+`context_selection` with its input tokens and view sizes. On/off commands never
+resize a live session. The raw engine CLI does not have these agent flags.
+
+Programmatic composition uses `ContextComposition.rolling(...)`. A programmatic
+caller must allocate a suitably sized native `Session` itself. The shared CLI
+and Pax pass the requested engine capacity unchanged. When paging is disabled,
+the owner delegates tool overflow and reserve recovery to `LLMCompaction`.
 
 ### Settings and project trust
 
@@ -398,11 +415,6 @@ other permission. Invalid file values fall through to the next source; invalid
 direct values raise. A file read or JSON parse error emits a paging diagnostic
 and aborts startup instead of silently selecting compaction.
 
-Programmatic composition uses `ContextComposition.rolling(...)`. This is the
-supported path for combining RollingWindow with the default agent builder. A
-programmatic caller must allocate a suitably sized native `Session` itself;
-only the shared CLI applies the automatic `ctx` clamp. When paging is disabled,
-the owner delegates tool overflow and reserve recovery to `LLMCompaction`.
 
 ### Commands, status, and lifecycle
 
