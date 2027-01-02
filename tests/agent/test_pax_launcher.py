@@ -17,6 +17,7 @@ from pydantic_ai_pax.config.settings_store import SettingsStore
 
 from ds4py import ThinkMode, agent_cli, cli, pax_launcher
 from ds4py.agent_composition import DefaultAgentExtension
+from ds4py.errors import Ds4pyError
 
 
 class PaxHandoffExtension(DefaultAgentExtension):
@@ -717,6 +718,127 @@ def test_pax_launcher_registers_gated_active_localpowers_plugin(
     assert plugin.factory == "localpowers_pax:LocalpowersPlugin"
     assert plugin.enabled is True
     assert plugin.settings == settings
+
+
+def _set_localpowers_base_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "M05_LOCALPOWERS_EVIDENCE_GATE",
+        "M05_LOCALPOWERS_WORKFLOW_STATE",
+        "M05_LOCALPOWERS_REQUIRED_CAPABILITIES",
+        "M05_LOCALPOWERS_PREPARATORY_READ_PATHS",
+        "M05_LOCALPOWERS_PREPARATORY_READ_AFTER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("M05_LOCALPOWERS_ACTIVE", "true")
+    monkeypatch.setenv("M05_LOCALPOWERS_PLAN_PATH", "docs/superpowers/plans/2026-12-31-add-complaint.md")
+    monkeypatch.setenv("M05_LOCALPOWERS_LEDGER_PATH", ".superpowers/sdd/2026-12-31-add-complaint/progress.md")
+    monkeypatch.setenv(
+        "M05_LOCALPOWERS_APPROVED_REVISION",
+        "fef4cbe3a6d85997a5612c1d56ffcf0773eddaa9bd3d56e028f64cc82719ec0d",
+    )
+
+
+def test_pax_launcher_preserves_baseline_localpowers_plugin_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    _set_localpowers_base_env(monkeypatch)
+    monkeypatch.setenv("M05_LOCALPOWERS_EVIDENCE_GATE", "true")
+    settings = {
+        "active": True,
+        "evidence_gate": True,
+        "plan_path": "docs/superpowers/plans/2026-12-31-add-complaint.md",
+        "ledger_path": ".superpowers/sdd/2026-12-31-add-complaint/progress.md",
+        "approved_revision": "fef4cbe3a6d85997a5612c1d56ffcf0773eddaa9bd3d56e028f64cc82719ec0d",
+    }
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "localpowers"]
+    assert plugin.settings == settings
+    assert not {
+        "workflow_state",
+        "required_capabilities",
+        "preparatory_read_paths",
+        "preparatory_read_after",
+    }.intersection(plugin.settings)
+
+
+def test_pax_launcher_registers_treatment_localpowers_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    _set_localpowers_base_env(monkeypatch)
+    plan_path = "docs/superpowers/plans/2026-12-31-add-complaint.md"
+    design_path = "docs/superpowers/specs/2026-12-31-add-complaint-design.md"
+    ledger_dir = ".superpowers/sdd/2026-12-31-add-complaint/"
+    required_capabilities = ["using-superpowers", "executing-plans", "test-driven-development"]
+    preparatory_read_paths = [plan_path, design_path, ledger_dir]
+    preparatory_read_after = ["executing-plans"]
+    settings = {
+        "active": True,
+        "evidence_gate": True,
+        "workflow_state": True,
+        "plan_path": plan_path,
+        "ledger_path": ".superpowers/sdd/2026-12-31-add-complaint/progress.md",
+        "approved_revision": "fef4cbe3a6d85997a5612c1d56ffcf0773eddaa9bd3d56e028f64cc82719ec0d",
+        "required_capabilities": required_capabilities,
+        "preparatory_read_paths": preparatory_read_paths,
+        "preparatory_read_after": preparatory_read_after,
+    }
+    monkeypatch.setenv("M05_LOCALPOWERS_EVIDENCE_GATE", "true")
+    monkeypatch.setenv("M05_LOCALPOWERS_WORKFLOW_STATE", "true")
+    monkeypatch.setenv("M05_LOCALPOWERS_REQUIRED_CAPABILITIES", json.dumps(required_capabilities))
+    monkeypatch.setenv("M05_LOCALPOWERS_PREPARATORY_READ_PATHS", json.dumps(preparatory_read_paths))
+    monkeypatch.setenv("M05_LOCALPOWERS_PREPARATORY_READ_AFTER", json.dumps(preparatory_read_after))
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "localpowers"]
+    assert plugin.settings == settings
+    for field in ("required_capabilities", "preparatory_read_paths", "preparatory_read_after"):
+        assert isinstance(plugin.settings[field], list)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("true", True), ("false", False), ("YES", True), ("off", False)],
+)
+def test_localpowers_plugin_parses_workflow_state(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool) -> None:
+    _set_localpowers_base_env(monkeypatch)
+    monkeypatch.setenv("M05_LOCALPOWERS_WORKFLOW_STATE", raw)
+
+    plugin = pax_launcher._localpowers_plugin()
+
+    assert plugin.settings["workflow_state"] is expected
+
+
+@pytest.mark.parametrize("raw", ["", "maybe", "2", "truthy"])
+def test_localpowers_plugin_rejects_invalid_workflow_state(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    _set_localpowers_base_env(monkeypatch)
+    monkeypatch.setenv("M05_LOCALPOWERS_WORKFLOW_STATE", raw)
+
+    with pytest.raises(Ds4pyError, match="M05_LOCALPOWERS_WORKFLOW_STATE must be true or false"):
+        pax_launcher._localpowers_plugin()
+
+
+@pytest.mark.parametrize(
+    "env_name",
+    [
+        "M05_LOCALPOWERS_REQUIRED_CAPABILITIES",
+        "M05_LOCALPOWERS_PREPARATORY_READ_PATHS",
+        "M05_LOCALPOWERS_PREPARATORY_READ_AFTER",
+    ],
+)
+@pytest.mark.parametrize("raw", ["not-json", '{"value": "item"}', '["ok", 1]', '"one"'])
+def test_localpowers_plugin_rejects_invalid_contract_arrays(
+    monkeypatch: pytest.MonkeyPatch, env_name: str, raw: str
+) -> None:
+    _set_localpowers_base_env(monkeypatch)
+    monkeypatch.setenv(env_name, raw)
+
+    with pytest.raises(Ds4pyError, match=f"{env_name} must .*strings"):
+        pax_launcher._localpowers_plugin()
 
 
 def test_pax_launcher_leaves_localpowers_absent_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

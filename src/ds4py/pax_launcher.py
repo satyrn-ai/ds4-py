@@ -138,6 +138,24 @@ def _env_flag(name: str) -> bool | None:
     raise Ds4pyError(f"{name} must be true or false")
 
 
+def _env_json_string_list(name: str) -> list[JsonValue] | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise Ds4pyError(f"{name} must be a JSON array of strings") from error
+    if not isinstance(items, list):
+        raise Ds4pyError(f"{name} must be a JSON array of strings")
+    values: list[JsonValue] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise Ds4pyError(f"{name} must contain only strings")
+        values.append(item)
+    return values
+
+
 def _localpowers_plugin() -> PluginSettings:
     plan_path = os.environ.get("M05_LOCALPOWERS_PLAN_PATH")
     if plan_path is None or plan_path == "":
@@ -155,6 +173,17 @@ def _localpowers_plugin() -> PluginSettings:
         plugin_settings["approved_revision"] = revision
     if _env_flag("M05_LOCALPOWERS_EVIDENCE_GATE") is True:
         plugin_settings["evidence_gate"] = True
+    workflow_state = _env_flag("M05_LOCALPOWERS_WORKFLOW_STATE")
+    if workflow_state is not None:
+        plugin_settings["workflow_state"] = workflow_state
+    for name, field in (
+        ("M05_LOCALPOWERS_REQUIRED_CAPABILITIES", "required_capabilities"),
+        ("M05_LOCALPOWERS_PREPARATORY_READ_PATHS", "preparatory_read_paths"),
+        ("M05_LOCALPOWERS_PREPARATORY_READ_AFTER", "preparatory_read_after"),
+    ):
+        values = _env_json_string_list(name)
+        if values is not None:
+            plugin_settings[field] = values
     return PluginSettings(
         id="localpowers",
         factory="localpowers_pax:LocalpowersPlugin",
